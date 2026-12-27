@@ -1,0 +1,22 @@
+# The review under a name that no model change touches: callers use this file (README.md, "How to
+# call"). gemini-review.yml holds the job, and can't go before the reader role trusts this file.
+name: AI review
+
+on:
+  workflow_call:
+    secrets:
+      CI_SECRETS_AWS_ACCOUNT:
+        required: true
+
+permissions: {}
+
+jobs:
+  review:
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    # The reader role trusts exactly this path at refs/tags/v1, so not `./`.
+    uses: princelundgren/prince-gemini-pr-review-workflow/.github/workflows/gemini-review.yml@v1
+    secrets:
+      CI_SECRETS_AWS_ACCOUNT: ${{ secrets.CI_SECRETS_AWS_ACCOUNT }}

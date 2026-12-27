@@ -18,7 +18,7 @@ inputs:
       Antigravity. When a claude-* model is asked for and no model answers, gemini-4-neon-high
       reviews instead.
     # External dispatchers read inputs.models.default directly; keep this key path and comma-separated format.
-    default: gemini-4-neon-high
+    default: claude-opus-5-6-medium
   gemini-api-key:
     description: The Gemini API key, for the api call.
     default: ''

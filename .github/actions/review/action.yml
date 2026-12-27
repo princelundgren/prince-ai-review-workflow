@@ -1,18 +1,22 @@
-# Gemini reviews the pull request that started the job in one call, through the Gemini API with no
-# tools or Antigravity CLI, where any tool call fails the run, and posts one COMMENT review whose body
-# starts "## Gemini review of <head sha>". The calling job owns the runner, the token's permissions, the timeout (over the call's
-# own 15 minutes) and the rest of the gate.
+# Reviews the pull request that started the job in one call per model, through Claude Code or the
+# Gemini API with no tools or Antigravity CLI, where any tool call fails the run, and posts one
+# COMMENT review whose body starts "## AI review of <head sha>". The calling job owns the runner, the
+# token's permissions, the timeout (over the calls' own 15 minutes) and the rest of the gate.
 name: AI review
-description: Reviews a pull request in parallel across configured Antigravity models and posts one combined comment review.
+description: Reviews a pull request in parallel across the configured Claude and Antigravity models and posts one combined comment review.
 inputs:
   call:
     description: >-
-      antigravity (default), Antigravity CLI (agy) on the subscription it is signed in to, for a
-      private repository on a self-hosted macOS runner whose user has signed agy in; or api.
+      antigravity (default), Claude Code and Antigravity CLI (agy) on the runner user's own
+      subscriptions, for a private repository on a self-hosted macOS runner whose user has signed
+      them in; or api.
     default: antigravity
   models:
     description: >-
-      Comma-separated Antigravity model IDs to run in parallel and merge into one review.
+      Comma-separated model IDs to run in parallel and merge into one review. A claude-* model runs
+      through Claude Code, with an optional effort level at its end, and any other through
+      Antigravity. When a claude-* model is asked for and no model answers, gemini-4-neon-high
+      reviews instead.
     # External dispatchers read inputs.models.default directly; keep this key path and comma-separated format.
     default: gemini-4-neon-high
   gemini-api-key:
@@ -27,21 +31,21 @@ inputs:
     default: ''
   extra-material:
     description: >-
-      A directory outside the checkout, such as one under $RUNNER_TEMP, whose files Gemini also
-      reads.
+      A directory outside the checkout, such as one under $RUNNER_TEMP, whose files the model
+      also reads.
     default: ''
   github-token:
     description: >-
-      The token that reads the pull request and posts the review. Gemini's earlier reviews are
+      The token that reads the pull request and posts the review. Its earlier reviews are
       found by the author github-actions[bot], so the reviews another token posts aren't recognised
       as earlier ones.
     default: ${{ github.token }}
 runs:
   using: composite
   steps:
-    # Gemini reads text the pull request's author controls, in a job that holds the Gemini key or the
-    # runner user's agy sign-in, so the review runs only for a pull request from a branch here,
-    # whatever the calling job checks.
+    # The model reads text the pull request's author controls, in a job that holds the Gemini key or
+    # the runner user's Claude token and agy sign-in, so the review runs only for a pull request from
+    # a branch here, whatever the calling job checks.
     - name: Refuse anything but a pull request from this repository
       shell: bash
       env:
@@ -53,8 +57,8 @@ runs:
           exit 1
         fi
 
-    # The antigravity call runs as the runner's user, who holds a signed-in agy, so it stays on the
-    # private repositories it is meant for.
+    # The antigravity call runs as the runner's user, who holds a Claude token and a signed-in agy, so it
+    # stays on the private repositories it is meant for.
     - name: Check the call
       shell: bash
       env:
@@ -87,7 +91,7 @@ runs:
         # awk reads the whole list: grep -q would stop at the first match, git would die of SIGPIPE
         # and pipefail would turn the match into a pass.
         if git ls-files --stage | awk '$1 == "120000" { found = 1 } END { exit !found }'; then
-          echo "::error::This pull request has a symlink, so Gemini can't safely review it."
+          echo "::error::This pull request has a symlink, so the model can't safely review it."
           exit 1
         fi
 
@@ -158,8 +162,8 @@ runs:
           exit 0
         fi
         echo "head-moved=false" >> "$GITHUB_OUTPUT"
-        # 1,000,000 bytes is about a third of Gemini 4's 1M-token window, which input, thinking
-        # and output share, and caps what one review costs.
+        # 1,000,000 bytes is about a third of a 1M-token window, which input, thinking and output
+        # share, and caps what one review costs.
         node -e '
           const { readFileSync, writeFileSync } = require("node:fs");
           const { join } = require("node:path");
@@ -266,7 +270,10 @@ runs:
     # env -i leaves the job's token and whatever GITHUB_ENV set out of agy's process, and the empty
     # working directory gives it no workspace files to load. Homebrew's agy wrapper sets
     # AGY_CLI_DISABLE_AUTO_UPDATE, so it is passed here for an agy installed otherwise.
-    - name: Ask models through Antigravity
+    #
+    # Claude Code gets the same treatment in claude.mjs, with a token from
+    # ~/.config/ai-review/claude-oauth-token instead of a sign-in.
+    - name: Ask the models
       id: ask-agy
       if: ${{ inputs.call == 'antigravity' && steps.pack.outputs.head-moved != 'true' }}
       continue-on-error: true
@@ -308,7 +315,7 @@ runs:
           EARLIER_FAILURE=$(cat "$RUNNER_TEMP/gemini/call-failure.txt")
           export EARLIER_FAILURE
         elif [ "$AGY_OUTCOME" = failure ]; then
-          export EARLIER_FAILURE="The Antigravity call failed; the job log says why."
+          export EARLIER_FAILURE="The model call failed; the job log says why."
         fi
         RESPONSE_FILE="$RUNNER_TEMP/gemini/response.txt" \
           DIFF_FILE="$RUNNER_TEMP/gemini/diff.txt" \

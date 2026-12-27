@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs configured Antigravity models in parallel against $RUNNER_TEMP/gemini/{system,material}.md
-# and merges their structured answers via merge.mjs.
+# Runs the configured models in parallel against $RUNNER_TEMP/gemini/{system,material}.md, claude-* ones
+# through Claude Code and the rest through Antigravity, and merges their structured answers via
+# merge.mjs. When a Claude model was asked and no model answered, fallback_model reviews instead.
 # Inputs via env: MODELS, RUNNER_TEMP, HOME, REVIEW_ACTION_DIR (defaults to GITHUB_ACTION_PATH),
 # AGY_AUTH_RETRY_DELAY_SECONDS (optional, defaults to 2).
 action_dir="${REVIEW_ACTION_DIR:-${GITHUB_ACTION_PATH:?REVIEW_ACTION_DIR or GITHUB_ACTION_PATH is required}}"
@@ -12,6 +13,10 @@ dir="$runner_temp/gemini"
 home_base="$runner_temp/gemini-home"
 work_base="$runner_temp/gemini-work"
 token_file="$home_dir/.gemini/antigravity-cli/antigravity-oauth-token"
+claude_token_file="$home_dir/.config/ai-review/claude-oauth-token"
+fallback_model=gemini-4-neon-high
+# All calls together, so the callers' 20-minute jobs have time left to post.
+total_minutes=15
 
 agy=$(command -v agy) || {
   echo "agy is not installed on this runner." > "$dir/call-failure.txt"
@@ -56,14 +61,22 @@ if [ "${#model_list[@]}" -eq 0 ]; then
   exit 1
 fi
 
-# ask_model <index> <model>
+# ask_model <index> <model> <minutes agy may take>
 ask_model() (
   idx="$1"
   model="$2"
+  minutes="$3"
   m_home="$home_base/$idx"
   m_work="$work_base/$idx"
   m_dir="$dir/models/$idx"
   mkdir -p "$m_home" "$m_work" "$m_dir"
+  if [[ "$model" == claude-* ]]; then
+    CLAUDE_BIN=$(command -v claude || true) CLAUDE_MODEL="$model" CLAUDE_TOKEN_FILE="$claude_token_file" \
+      CLAUDE_HOME="$m_home" CLAUDE_WORK="$m_work" SYSTEM_FILE="$dir/system.md" MATERIAL_FILE="$dir/material.md" \
+      RESPONSE_FILE="$m_dir/response.txt" FAILURE_FILE="$m_dir/call-failure.txt" \
+      node "$action_dir/claude.mjs" || echo "The Claude call failed; the job log says why." > "$m_dir/call-failure.txt"
+    exit 0
+  fi
   if ! AGY_HOME="$m_home" SYSTEM_FILE="$dir/system.md" MATERIAL_FILE="$dir/material.md" \
     MESSAGE_FILE="$m_dir/message.jsonl" SCHEMA_FILE="$m_dir/answer-schema.json" \
     node "$action_dir/agy.mjs" prepare; then
@@ -88,7 +101,7 @@ ask_model() (
     attempt=$((attempt + 1))
     status=0
     (cd "$m_work" && env -i "${agy_env[@]}" "$agy" \
-      --agent gemini-review --model "$model" --print-timeout 15m --disable-slash-commands \
+      --agent gemini-review --model "$model" --print-timeout "${minutes}m" --disable-slash-commands \
       --input-format stream-json --output-format stream-json --json-schema "$m_dir/answer-schema.json" \
       < "$m_dir/message.jsonl" > "$m_dir/stream.jsonl" 2> "$m_dir/stderr.log") || status=$?
     if [ -s "$m_dir/stderr.log" ]; then
@@ -163,12 +176,19 @@ pids=()
 idx=0
 for model in "${model_list[@]}"; do
   idx=$((idx + 1))
-  ask_model "$idx" "$model" &
+  ask_model "$idx" "$model" "$total_minutes" &
   pids+=("$!")
 done
 for pid in "${pids[@]}"; do
   wait "$pid" || true
 done
+
+minutes_left=$((total_minutes - (SECONDS + 59) / 60))
+if [ "$minutes_left" -gt 0 ] && ! compgen -G "$dir/models/*/response.txt" > /dev/null \
+  && [[ " ${model_list[*]}" == *" claude-"* && " ${model_list[*]} " != *" $fallback_model "* ]]; then
+  model_list+=("$fallback_model")
+  ask_model "${#model_list[@]}" "$fallback_model" "$minutes_left" || true
+fi
 
 node -e '
   const { writeFileSync } = require("node:fs");

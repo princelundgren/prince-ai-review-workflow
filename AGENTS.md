@@ -8,8 +8,9 @@ nothing about the maintainer's own machines, accounts, private repositories or e
   `princelundgren/prince-claude-pr-review-workflow`, at a pinned commit SHA.
 - **The review lives in the `review` action**: `gemini-review.yml` dispatches public pull requests
   to an external review runner, and private repositories run `.github/actions/review` directly with
-  `call: antigravity` (defaulting to `gemini-4-neon-high` via Antigravity CLI, configurable as a
-  single model or comma-separated multi-model list). Pull requests merge with a merge commit.
+  `call: antigravity` (defaulting to `gemini-4-neon-high` via Antigravity CLI, also the
+  fallback for a `claude-*` model, which runs via Claude Code; configurable as a single model or
+  comma-separated multi-model list). Pull requests merge with a merge commit.
 - **Lint** with `actionlint`, and shellcheck the action's `run:` blocks and
   `.github/actions/review/*.sh` as `lint.yml` does, since actionlint skips a composite action's
   steps.

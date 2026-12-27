@@ -4,9 +4,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A GitHub Actions workflow and composite action that reviews pull requests across
-configured Antigravity models (by default `gemini-4-neon-high`; comma-separated multi-model
-lists run in parallel and merge into one review) using
-the same review checklist as [`prince-claude-pr-review-workflow`](https://github.com/princelundgren/prince-claude-pr-review-workflow)
+the configured models (by default `gemini-4-neon-high`, which also steps in
+when a Claude model gives no review; comma-separated multi-model lists run in parallel and merge into one
+review) using the same review checklist as [`prince-claude-pr-review-workflow`](https://github.com/princelundgren/prince-claude-pr-review-workflow)
 and posts one combined comment review (`## AI review of <sha>`) listing the models used.
 
 ## How to call
@@ -46,14 +46,23 @@ jobs:
       CI_SECRETS_AWS_ACCOUNT: ${{ secrets.CI_SECRETS_AWS_ACCOUNT }}
 ```
 
-It runs beside the Claude review and needs the `CI_SECRETS_AWS_ACCOUNT` secret and a reader role
+It needs the `CI_SECRETS_AWS_ACCOUNT` secret and a reader role
 that trusts the calling repository.
 
-### Private repositories, through Antigravity CLI
+### Private repositories, through Claude Code and Antigravity CLI
 
 A private repository can run the review action itself with `call: antigravity`, on a self-hosted
-macOS runner whose user has signed Antigravity CLI (`agy`) in from the desktop, so the review is
-paid by that user's subscription and reads no key.
+macOS runner that has Claude Code (`claude`) and Antigravity CLI (`agy`), so the review is paid by
+the runner user's own subscriptions and reads no API key. `claude-*` models run through Claude Code
+and all others through `agy`.
+
+For Claude, put a token from `claude setup-token` in `~/.config/ai-review/claude-oauth-token`, mode
+`0600`. It draws on the same usage limits as the subscription's interactive sessions. When it is
+missing, refused or out of quota, or Claude takes over 5 minutes, the review comes from `gemini-4-neon-high` and its models line says
+Claude was unavailable.
+
+`agy` is signed in by the runner's user from the desktop, and the action needs that also when only
+Claude is asked for.
 
 Sign `agy` in with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy` when running multiple models in
 parallel. When `~/.gemini/antigravity-cli/antigravity-oauth-token` exists, it takes precedence over
@@ -90,6 +99,11 @@ jobs:
         with:
           call: antigravity
 ```
+
+Claude Code runs with an empty home directory, no tools beyond the one that returns the answer, no
+MCP servers and none of the user's hooks, skills or `CLAUDE.md` files. Attachments are off, since an
+`@path` in the pull request's text would otherwise add that file of the runner's to the prompt. If
+it starts with another tool or an MCP server, its answer is thrown away and the fallback reviews.
 
 agy runs with a home directory of its own that holds only the review's settings, an agent whose
 one tool is `finish`, and either a copy of the runner's file-based OAuth token or a symlink to

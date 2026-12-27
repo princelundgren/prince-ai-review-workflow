@@ -191,7 +191,7 @@ jobs:
           check_post success failure skipped skipped "" "EARLIER_FAILURE=The prompt could not be built; the job log says why.|GEMINI_EXIT_STATUS="
           check_post success success failure skipped "" "EARLIER_FAILURE=The gemini-api tool could not be installed; the job log says why.|GEMINI_EXIT_STATUS="
           check_post success success success skipped 3 "EARLIER_FAILURE=|GEMINI_EXIT_STATUS=3"
-          check_post success success skipped failure "" "EARLIER_FAILURE=The Antigravity call failed; the job log says why.|GEMINI_EXIT_STATUS="
+          check_post success success skipped failure "" "EARLIER_FAILURE=The model call failed; the job log says why.|GEMINI_EXIT_STATUS="
           mkdir -p "$RUNNER_TEMP/gemini"
           echo "agy isn't signed in on this runner." > "$RUNNER_TEMP/gemini/call-failure.txt"
           check_post success success skipped failure "" "EARLIER_FAILURE=agy isn't signed in on this runner.|GEMINI_EXIT_STATUS="
@@ -214,7 +214,7 @@ jobs:
           check_call fail antigravity false private Linux
           check_call fail other true private macOS
 
-      # Runs the action's own "Ask Gemini through Antigravity" script with a stand-in for agy that
+      # Runs the action's own "Ask the models" script with a stand-in for agy that
       # records what it was given and answers with a locked-down stream, so the check fails if env -i
       # lets anything else through, agy's home holds more than the review's files, or a flag changes.
       - name: Check what agy gets, and that a temporary folder inside a repository stops it
@@ -263,7 +263,7 @@ jobs:
           echo "the system prompt" > "$temp/gemini/system.md"
           echo "the material" > "$temp/gemini/material.md"
 
-          MODELS="gemini-4-neon-high,claude-opus-5-5-medium" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
+          MODELS="gemini-4-neon-high,gemini-4-carbon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
             bash -eo pipefail "$script"
           [ ! -e "$temp/gemini/call-failure.txt" ] || { echo "::error::The call failed: $(cat "$temp/gemini/call-failure.txt")"; exit 1; }
           node -e '
@@ -272,7 +272,7 @@ jobs:
             const { join } = require("node:path");
             const [temp, userHome] = process.argv.slice(1);
             const requestBody = JSON.parse(fs.readFileSync(".github/actions/review/request-body.json", "utf8"));
-            const models = ["gemini-4-neon-high", "claude-opus-5-5-medium"];
+            const models = ["gemini-4-neon-high", "gemini-4-carbon-high"];
             models.forEach((model, i) => {
               const idx = String(i + 1);
               const seen = JSON.parse(fs.readFileSync(join(temp, "records", model + ".json"), "utf8"));
@@ -289,7 +289,7 @@ jobs:
             const merged = JSON.parse(fs.readFileSync(join(temp, "gemini/response.txt"), "utf8"));
             assert.equal(merged.findings.length, 1);
             assert.match(merged.findings[0].body, /^\[Both\]/);
-            assert.equal(fs.readFileSync(join(temp, "gemini/models-line.txt"), "utf8"), "*Models: gemini-4-neon-high, claude-opus-5-5-medium*");
+            assert.equal(fs.readFileSync(join(temp, "gemini/models-line.txt"), "utf8"), "*Models: gemini-4-neon-high, gemini-4-carbon-high*");
           ' "$temp" "$user_home"
 
           # File-based token storage: each model gets its own 0600 copy and AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1,
@@ -297,7 +297,7 @@ jobs:
           rm -rf "$temp/records"
           mkdir -p "$user_home/.gemini/antigravity-cli"
           printf '%s' '{"token":"dummy"}' > "$user_home/.gemini/antigravity-cli/antigravity-oauth-token"
-          MODELS="gemini-4-neon-high,claude-opus-5-5-medium" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
+          MODELS="gemini-4-neon-high,gemini-4-carbon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
             bash -eo pipefail "$script"
           [ ! -e "$temp/gemini/call-failure.txt" ] || { echo "::error::The file-token call failed: $(cat "$temp/gemini/call-failure.txt")"; exit 1; }
           node -e '
@@ -305,7 +305,7 @@ jobs:
             const fs = require("node:fs");
             const { join } = require("node:path");
             const [temp] = process.argv.slice(1);
-            ["gemini-4-neon-high", "claude-opus-5-5-medium"].forEach((model, i) => {
+            ["gemini-4-neon-high", "gemini-4-carbon-high"].forEach((model, i) => {
               const idx = String(i + 1);
               const seen = JSON.parse(fs.readFileSync(join(temp, "records", model + ".json"), "utf8"));
               assert.deepEqual(seen.env, {
@@ -330,6 +330,49 @@ jobs:
           MODELS="gemini-4-neon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
             bash -eo pipefail "$script"
           [ ! -e "$temp/gemini/call-failure.txt" ] || { echo "::error::File-token-only call failed: $(cat "$temp/gemini/call-failure.txt")"; exit 1; }
+
+          # A claude-* model runs through Claude Code, never agy; without a token Neon reviews instead.
+          rm -rf "$temp/records"
+          {
+            echo "#!$(command -v node)"
+            cat <<'STUB'
+          const answer = { summary: { critical: "None.", suggestions: "None.", nits: "None.", checked: "Checked by Claude." }, findings: [] };
+          const events = [
+            { type: "system", subtype: "init", tools: ["StructuredOutput"], mcp_servers: [] },
+            { type: "result", subtype: "success", is_error: false, structured_output: answer },
+          ];
+          process.stdout.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+          STUB
+          } > "$temp/bin/claude"
+          chmod +x "$temp/bin/claude"
+          # check_claude <expected models line> <expected text in the review>
+          check_claude() {
+            rm -f "$temp/gemini/response.txt" "$temp/gemini/call-failure.txt"
+            MODELS="claude-opus-5-6-medium" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
+              bash -eo pipefail "$script"
+            seen=$(cat "$temp/gemini/models-line.txt")
+            [ "$seen" = "$1" ] || { echo "::error::The models line was '$seen', not '$1'."; exit 1; }
+            grep -q "$2" "$temp/gemini/response.txt" || { echo "::error::The review isn't the one $2."; exit 1; }
+          }
+          check_claude "*Models: gemini-4-neon-high (claude-opus-5-6-medium unavailable)*" "Checked by gemini-4-neon-high"
+          mkdir -p "$user_home/.config/ai-review"
+          echo "a-token" > "$user_home/.config/ai-review/claude-oauth-token"
+          rm -rf "$temp/records"
+          check_claude "*Models: claude-opus-5-6-medium*" "Checked by Claude"
+          [ ! -e "$temp/records" ] || { echo "::error::agy ran although Claude answered."; exit 1; }
+          sed -i.bak 's/findings: \[\]/findings: [{ severity: "🟡", path: "a", line: 1, side: "RIGHT", body: "" }]/' "$temp/bin/claude"
+          check_claude "*Models: gemini-4-neon-high (claude-opus-5-6-medium unavailable)*" "Checked by gemini-4-neon-high"
+          # Only a claude-* model gets the fallback.
+          rm -rf "$temp/records"
+          mv "$temp/bin/agy" "$temp/bin/agy-answers"
+          printf '#!/bin/sh\necho "$@" >> "%s"\nexit 1\n' "$temp/agy-calls" > "$temp/bin/agy"
+          chmod +x "$temp/bin/agy"
+          MODELS="gemini-4-carbon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
+            bash -eo pipefail "$script"
+          if grep -q neon "$temp/agy-calls"; then echo "::error::Neon stepped in for a model that isn't Claude."; exit 1; fi
+          [ -s "$temp/gemini/call-failure.txt" ] || { echo "::error::A failed carbon call left no notice."; exit 1; }
+          rm -f "$temp/gemini/call-failure.txt" "$temp/bin/agy"
+          mv "$temp/bin/agy-answers" "$temp/bin/agy"
 
           # Refreshed OAuth token is atomically written back only when token.expiry is strictly newer,
           # and a single transient pre-session auth failure is retried once after re-copying the runner's token.

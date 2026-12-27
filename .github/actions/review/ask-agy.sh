@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs configured Antigravity models in parallel against $RUNNER_TEMP/gemini/{system,material}.md
-# and merges their structured answers via merge.mjs.
+# Runs the configured models in parallel against $RUNNER_TEMP/gemini/{system,material}.md, claude-* ones
+# through Claude Code and the rest through Antigravity, and merges their structured answers via
+# merge.mjs. When a Claude model was asked and no model answered, fallback_model reviews instead.
 # Inputs via env: MODELS, RUNNER_TEMP, HOME, REVIEW_ACTION_DIR (defaults to GITHUB_ACTION_PATH),
 # AGY_AUTH_RETRY_DELAY_SECONDS (optional, defaults to 2).
 action_dir="${REVIEW_ACTION_DIR:-${GITHUB_ACTION_PATH:?REVIEW_ACTION_DIR or GITHUB_ACTION_PATH is required}}"
@@ -12,6 +13,10 @@ dir="$runner_temp/gemini"
 home_base="$runner_temp/gemini-home"
 work_base="$runner_temp/gemini-work"
 token_file="$home_dir/.gemini/antigravity-cli/antigravity-oauth-token"
+claude_token_file="$home_dir/.config/ai-review/claude-oauth-token"
+fallback_model=gemini-4-neon-high
+# All calls together, so the callers' 20-minute jobs have time left to post.
+total_minutes=15
 
 agy=$(command -v agy) || {
   echo "agy is not installed on this runner." > "$dir/call-failure.txt"
@@ -56,114 +61,134 @@ if [ "${#model_list[@]}" -eq 0 ]; then
   exit 1
 fi
 
+# ask_model <index> <model> <minutes agy may take>
+ask_model() (
+  idx="$1"
+  model="$2"
+  minutes="$3"
+  m_home="$home_base/$idx"
+  m_work="$work_base/$idx"
+  m_dir="$dir/models/$idx"
+  mkdir -p "$m_home" "$m_work" "$m_dir"
+  if [[ "$model" == claude-* ]]; then
+    CLAUDE_BIN=$(command -v claude || true) CLAUDE_MODEL="$model" CLAUDE_TOKEN_FILE="$claude_token_file" \
+      CLAUDE_HOME="$m_home" CLAUDE_WORK="$m_work" SYSTEM_FILE="$dir/system.md" MATERIAL_FILE="$dir/material.md" \
+      RESPONSE_FILE="$m_dir/response.txt" FAILURE_FILE="$m_dir/call-failure.txt" \
+      node "$action_dir/claude.mjs" || echo "The Claude call failed; the job log says why." > "$m_dir/call-failure.txt"
+    exit 0
+  fi
+  if ! AGY_HOME="$m_home" SYSTEM_FILE="$dir/system.md" MATERIAL_FILE="$dir/material.md" \
+    MESSAGE_FILE="$m_dir/message.jsonl" SCHEMA_FILE="$m_dir/answer-schema.json" \
+    node "$action_dir/agy.mjs" prepare; then
+    echo "agy prepare failed for this model." > "$m_dir/call-failure.txt"
+    exit 0
+  fi
+  agy_env=(PATH=/usr/bin:/bin HOME="$m_home" AGY_CLI_DISABLE_AUTO_UPDATE=true)
+  m_token="$m_home/.gemini/antigravity-cli/antigravity-oauth-token"
+  if [ "$use_file_token" -eq 1 ]; then
+    if ! install -d -m 700 "$m_home/.gemini/antigravity-cli" \
+      || ! install -m 600 "$token_file" "$m_token"; then
+      echo "Could not copy the agy token file for this model." > "$m_dir/call-failure.txt"
+      exit 0
+    fi
+    agy_env+=(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1)
+  else
+    mkdir -p "$m_home/Library"
+    ln -s "$home_dir/Library/Keychains" "$m_home/Library/Keychains"
+  fi
+  attempt=0
+  while :; do
+    attempt=$((attempt + 1))
+    status=0
+    (cd "$m_work" && env -i "${agy_env[@]}" "$agy" \
+      --agent gemini-review --model "$model" --print-timeout "${minutes}m" --disable-slash-commands \
+      --input-format stream-json --output-format stream-json --json-schema "$m_dir/answer-schema.json" \
+      < "$m_dir/message.jsonl" > "$m_dir/stream.jsonl" 2> "$m_dir/stderr.log") || status=$?
+    if [ -s "$m_dir/stderr.log" ]; then
+      cat "$m_dir/stderr.log" >&2
+    fi
+    read_ok=0
+    AGY_MODEL="$model" STREAM_FILE="$m_dir/stream.jsonl" STDERR_FILE="$m_dir/stderr.log" \
+      AGY_EXIT_STATUS="$status" RESPONSE_FILE="$m_dir/response.txt" FAILURE_FILE="$m_dir/call-failure.txt" \
+      node "$action_dir/agy.mjs" read || read_ok=$?
+    if [ "$read_ok" -eq 0 ]; then
+      if [ "$use_file_token" -eq 1 ] && [ -f "$m_token" ] && [ -s "$m_token" ]; then
+        # Atomically persist a refreshed OAuth token back to the runner's token file only when
+        # it is valid JSON with a strictly newer token.expiry, so parallel runs cannot clobber
+        # a fresher token and future jobs do not have to refresh on every startup.
+        node -e '
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const [src, dst] = process.argv.slice(1);
+          const parseExpiry = (raw) => {
+            try {
+              const data = JSON.parse(raw);
+              const tok = data && typeof data === "object" ? data.token : null;
+              if (
+                !tok || typeof tok !== "object" ||
+                typeof tok.access_token !== "string" || !tok.access_token.trim() ||
+                typeof tok.refresh_token !== "string" || !tok.refresh_token.trim() ||
+                typeof tok.expiry !== "string"
+              ) return null;
+              const ms = Date.parse(tok.expiry);
+              return Number.isFinite(ms) ? ms : null;
+            } catch { return null; }
+          };
+          let srcRaw;
+          try { srcRaw = fs.readFileSync(src, "utf8"); } catch { process.exit(0); }
+          const nextExp = parseExpiry(srcRaw);
+          if (nextExp === null) process.exit(0);
+          let dstRaw = null;
+          try { dstRaw = fs.readFileSync(dst, "utf8"); } catch {}
+          const curExp = dstRaw === null ? null : parseExpiry(dstRaw);
+          if (curExp !== null && nextExp <= curExp) process.exit(0);
+          const tmp = path.join(
+            path.dirname(dst),
+            ".antigravity-oauth-token." + process.pid + "." + crypto.randomBytes(6).toString("hex") + ".tmp"
+          );
+          try {
+            fs.writeFileSync(tmp, srcRaw, { mode: 0o600, flag: "wx" });
+            fs.renameSync(tmp, dst);
+          } catch {
+            try { fs.unlinkSync(tmp); } catch {}
+          }
+        ' "$m_token" "$token_file" || true
+      fi
+      break
+    fi
+    # Retry once on a transient pre-session OAuth refresh failure/timeout; re-copy the shared
+    # token file in case another runner slot refreshed it in the meantime.
+    if [ "$attempt" -eq 1 ] && [ -f "$m_dir/call-failure.txt" ] \
+      && grep -q "isn't signed in" "$m_dir/call-failure.txt"; then
+      rm -f "$m_dir/call-failure.txt" "$m_dir/response.txt" "$m_dir/stream.jsonl" "$m_dir/stderr.log"
+      sleep "${AGY_AUTH_RETRY_DELAY_SECONDS:-2}"
+      if [ "$use_file_token" -eq 1 ] && [ -f "$token_file" ] && [ -s "$token_file" ]; then
+        install -m 600 "$token_file" "$m_token" || true
+      fi
+      continue
+    fi
+    break
+  done
+)
+
 pids=()
 idx=0
 for model in "${model_list[@]}"; do
   idx=$((idx + 1))
-  m_home="$home_base/$idx"
-  m_work="$work_base/$idx"
-  m_dir="$dir/models/$idx"
-  (
-    mkdir -p "$m_home" "$m_work" "$m_dir"
-    if ! AGY_HOME="$m_home" SYSTEM_FILE="$dir/system.md" MATERIAL_FILE="$dir/material.md" \
-      MESSAGE_FILE="$m_dir/message.jsonl" SCHEMA_FILE="$m_dir/answer-schema.json" \
-      node "$action_dir/agy.mjs" prepare; then
-      echo "agy prepare failed for this model." > "$m_dir/call-failure.txt"
-      exit 0
-    fi
-    agy_env=(PATH=/usr/bin:/bin HOME="$m_home" AGY_CLI_DISABLE_AUTO_UPDATE=true)
-    m_token="$m_home/.gemini/antigravity-cli/antigravity-oauth-token"
-    if [ "$use_file_token" -eq 1 ]; then
-      if ! install -d -m 700 "$m_home/.gemini/antigravity-cli" \
-        || ! install -m 600 "$token_file" "$m_token"; then
-        echo "Could not copy the agy token file for this model." > "$m_dir/call-failure.txt"
-        exit 0
-      fi
-      agy_env+=(AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1)
-    else
-      mkdir -p "$m_home/Library"
-      ln -s "$home_dir/Library/Keychains" "$m_home/Library/Keychains"
-    fi
-    attempt=0
-    while :; do
-      attempt=$((attempt + 1))
-      status=0
-      (cd "$m_work" && env -i "${agy_env[@]}" "$agy" \
-        --agent gemini-review --model "$model" --print-timeout 15m --disable-slash-commands \
-        --input-format stream-json --output-format stream-json --json-schema "$m_dir/answer-schema.json" \
-        < "$m_dir/message.jsonl" > "$m_dir/stream.jsonl" 2> "$m_dir/stderr.log") || status=$?
-      if [ -s "$m_dir/stderr.log" ]; then
-        cat "$m_dir/stderr.log" >&2
-      fi
-      read_ok=0
-      AGY_MODEL="$model" STREAM_FILE="$m_dir/stream.jsonl" STDERR_FILE="$m_dir/stderr.log" \
-        AGY_EXIT_STATUS="$status" RESPONSE_FILE="$m_dir/response.txt" FAILURE_FILE="$m_dir/call-failure.txt" \
-        node "$action_dir/agy.mjs" read || read_ok=$?
-      if [ "$read_ok" -eq 0 ]; then
-        if [ "$use_file_token" -eq 1 ] && [ -f "$m_token" ] && [ -s "$m_token" ]; then
-          # Atomically persist a refreshed OAuth token back to the runner's token file only when
-          # it is valid JSON with a strictly newer token.expiry, so parallel runs cannot clobber
-          # a fresher token and future jobs do not have to refresh on every startup.
-          node -e '
-            const crypto = require("node:crypto");
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const [src, dst] = process.argv.slice(1);
-            const parseExpiry = (raw) => {
-              try {
-                const data = JSON.parse(raw);
-                const tok = data && typeof data === "object" ? data.token : null;
-                if (
-                  !tok || typeof tok !== "object" ||
-                  typeof tok.access_token !== "string" || !tok.access_token.trim() ||
-                  typeof tok.refresh_token !== "string" || !tok.refresh_token.trim() ||
-                  typeof tok.expiry !== "string"
-                ) return null;
-                const ms = Date.parse(tok.expiry);
-                return Number.isFinite(ms) ? ms : null;
-              } catch { return null; }
-            };
-            let srcRaw;
-            try { srcRaw = fs.readFileSync(src, "utf8"); } catch { process.exit(0); }
-            const nextExp = parseExpiry(srcRaw);
-            if (nextExp === null) process.exit(0);
-            let dstRaw = null;
-            try { dstRaw = fs.readFileSync(dst, "utf8"); } catch {}
-            const curExp = dstRaw === null ? null : parseExpiry(dstRaw);
-            if (curExp !== null && nextExp <= curExp) process.exit(0);
-            const tmp = path.join(
-              path.dirname(dst),
-              ".antigravity-oauth-token." + process.pid + "." + crypto.randomBytes(6).toString("hex") + ".tmp"
-            );
-            try {
-              fs.writeFileSync(tmp, srcRaw, { mode: 0o600, flag: "wx" });
-              fs.renameSync(tmp, dst);
-            } catch {
-              try { fs.unlinkSync(tmp); } catch {}
-            }
-          ' "$m_token" "$token_file" || true
-        fi
-        break
-      fi
-      # Retry once on a transient pre-session OAuth refresh failure/timeout; re-copy the shared
-      # token file in case another runner slot refreshed it in the meantime.
-      if [ "$attempt" -eq 1 ] && [ -f "$m_dir/call-failure.txt" ] \
-        && grep -q "isn't signed in" "$m_dir/call-failure.txt"; then
-        rm -f "$m_dir/call-failure.txt" "$m_dir/response.txt" "$m_dir/stream.jsonl" "$m_dir/stderr.log"
-        sleep "${AGY_AUTH_RETRY_DELAY_SECONDS:-2}"
-        if [ "$use_file_token" -eq 1 ] && [ -f "$token_file" ] && [ -s "$token_file" ]; then
-          install -m 600 "$token_file" "$m_token" || true
-        fi
-        continue
-      fi
-      break
-    done
-  ) &
+  ask_model "$idx" "$model" "$total_minutes" &
   pids+=("$!")
 done
 for pid in "${pids[@]}"; do
   wait "$pid" || true
 done
+
+minutes_left=$((total_minutes - (SECONDS + 59) / 60))
+if [ "$minutes_left" -gt 0 ] && ! compgen -G "$dir/models/*/response.txt" > /dev/null \
+  && [[ " ${model_list[*]}" == *" claude-"* && " ${model_list[*]} " != *" $fallback_model "* ]]; then
+  model_list+=("$fallback_model")
+  ask_model "${#model_list[@]}" "$fallback_model" "$minutes_left" || true
+fi
 
 node -e '
   const { writeFileSync } = require("node:fs");

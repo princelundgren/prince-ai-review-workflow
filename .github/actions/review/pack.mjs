@@ -401,7 +401,7 @@ function fitDiff(diff, budget) {
 }
 
 /**
- * Packs everything Gemini may read about a pull request into one Markdown document.
+ * Packs everything the model may read about a pull request into one Markdown document.
  * Every part is fenced, so no text of the PR or a file can forge another part's header. Order: PR
  * text, diff, skill, AGENTS.md chain, extra directory, earlier reviews, changed files at head,
  * then lower-priority code-graph context. The PR text and diff always go in; every later part goes

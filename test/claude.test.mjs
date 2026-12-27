@@ -58,7 +58,8 @@ test("readStream refuses an answer the review can't post, so another model can s
 
 test("claudeArgs shuts off tools and the user's setup, and splits the effort off the model ID", () => {
   assert.deepEqual(claudeArgs({ model: "claude-opus-5-6-medium", systemFile: "s", schema: "{}" }), [
-    "-p", "--safe-mode", "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--no-session-persistence",
+    "-p", "--safe-mode", "--setting-sources", "user", "--strict-mcp-config", "--tools", "",
+    "--disable-slash-commands", "--no-session-persistence",
     "--model", "claude-opus-5-6", "--effort", "medium",
     "--system-prompt-file", "s", "--json-schema", "{}", "--output-format", "stream-json", "--verbose",
   ]);

@@ -25,7 +25,9 @@ const isRecord = (value) => value !== null && typeof value === "object" && !Arra
 export function claudeArgs({ model, systemFile, schema }) {
   const [, name, effort] = /^(.+?)(?:-(low|medium|high|xhigh|max))?$/.exec(model) ?? [];
   return [
-    "-p", "--safe-mode", "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--no-session-persistence",
+    // Safe mode still reads .claude/settings.local.json from a git repository around the runner; HOME's settings are empty.
+    "-p", "--safe-mode", "--setting-sources", "user", "--strict-mcp-config", "--tools", "",
+    "--disable-slash-commands", "--no-session-persistence",
     "--model", name, ...(effort ? ["--effort", effort] : []),
     "--system-prompt-file", systemFile, "--json-schema", schema, "--output-format", "stream-json", "--verbose",
   ];

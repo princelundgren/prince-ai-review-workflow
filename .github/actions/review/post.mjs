@@ -21,6 +21,9 @@ const heading = (sha) => `## AI review of ${sha}`;
  * `GH-` and a number, and after the `&` of a character reference (`&#64;`, `&commat;`, `&num;`), so
  * neither the text nor what a Markdown renderer decodes from it can mention a user or team, or link
  * an issue or pull request, as the bot. The space goes after `#`: GitHub still links `\u200b#12`.
+ * Images and videos are broken the same way: their address is fetched when the review is shown, so it
+ * could carry private code from the pull request to any host. Diagrams and maps stay: GitHub shows them
+ * in a frame whose Content-Security-Policy allows only its own hosts and Microsoft's.
  * @param {string} text
  */
 const neutralise = (text) =>
@@ -28,7 +31,9 @@ const neutralise = (text) =>
     .replace(/&(?=#|commat;|num;)/g, "&\u200b")
     .replaceAll("@", "@\u200b")
     .replace(/#(?=\d)/g, "#\u200b")
-    .replace(/GH-(?=\d)/gi, "$&\u200b");
+    .replace(/GH-(?=\d)/gi, "$&\u200b")
+    .replaceAll("![", "!\u200b[")
+    .replace(/<(?=(?:img|image|source|video)\b)/gi, "<\u200b");
 
 /**
  * @param {string} text

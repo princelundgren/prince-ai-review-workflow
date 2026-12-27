@@ -213,6 +213,37 @@ test("neutralise breaks each form that GitHub links, and leaves other ampersands
   }
 });
 
+test("neutralise breaks what GitHub fetches when it shows a review, and leaves links and code alone", () => {
+  /** @type {[string, string][]} */
+  const cases = [
+    ["![x](https://a.example/?d=1)", `!${Z}[x](https://a.example/?d=1)`],
+    ["[![x][r]](https://a.example)", `[!${Z}[x][r]](https://a.example)`],
+    ['<img src="https://a.example">', `<${Z}img src="https://a.example">`],
+    ['<IMG SRC="https://a.example">', `<${Z}IMG SRC="https://a.example">`],
+    ['<image src="https://a.example">', `<${Z}image src="https://a.example">`],
+    ['<picture><source srcset="https://a.example"></picture>', `<picture><${Z}source srcset="https://a.example"></picture>`],
+    ['<video poster="https://a.example">', `<${Z}video poster="https://a.example">`],
+    ["[x](https://a.example)", "[x](https://a.example)"],
+    ["`Set<string>`, `<div>`, `!x`, `a[0]`", "`Set<string>`, `<div>`, `!x`, `a[0]`"],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(failureBody(sha, input, "").split("\n").at(-1), expected, input);
+  }
+});
+
+test("an image is broken in an inline comment and in the review's body", async () => {
+  const { stub, calls } = stubFetch([200]);
+  const text = "![x](https://a.example)";
+  const answer = {
+    summary: { critical: text, suggestions: "", nits: "", checked: "" },
+    findings: [{ ...inlineFinding, body: text }, { ...outsideFinding, body: text }],
+  };
+  await post({ ...args, ...(await files(JSON.stringify(answer))), fetch: stub });
+  const { body, comments } = calls[0].payload;
+  assert.doesNotMatch(body, /!\[/);
+  assert.doesNotMatch(comments[0].body, /!\[/);
+});
+
 test("failureBody neutralises mentions and issue references in the reason and the raw text", () => {
   const body = failureBody(sha, "Bad: @a", "raw #5 @b");
   assert.match(body, new RegExp(`Bad: @${Z}a`));

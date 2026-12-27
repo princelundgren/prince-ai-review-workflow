@@ -50,7 +50,7 @@ test("readStream refuses output with no session, no result, no structured answer
   }
 });
 
-test("readStream refuses an answer the review can't post, so another model can step in", () => {
+test("readStream refuses an answer the review can't post", () => {
   const finding = { severity: "🟡", path: "a.js", line: 1, side: "RIGHT", body: "" };
   const outcome = readStream(stream(init, { ...success, structured_output: { ...answer, findings: [finding] } }));
   assert.match(/** @type {{ reason: string }} */ (outcome).reason, /findings\[0\]\.body/);
@@ -58,7 +58,8 @@ test("readStream refuses an answer the review can't post, so another model can s
 
 test("claudeArgs shuts off tools and the user's setup, and splits the effort off the model ID", () => {
   assert.deepEqual(claudeArgs({ model: "claude-opus-5-6-medium", systemFile: "s", schema: "{}" }), [
-    "-p", "--safe-mode", "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--no-session-persistence",
+    "-p", "--safe-mode", "--setting-sources", "user", "--strict-mcp-config", "--tools", "",
+    "--disable-slash-commands", "--no-session-persistence",
     "--model", "claude-opus-5-6", "--effort", "medium",
     "--system-prompt-file", "s", "--json-schema", "{}", "--output-format", "stream-json", "--verbose",
   ]);
@@ -106,8 +107,8 @@ test("ask gives Claude Code the material and the token, and nothing else of the 
     CLAUDE_CODE_DISABLE_ATTACHMENTS: "1", DISABLE_AUTO_COMPACT: "1", FORCE_PROMPT_CACHING_5M: "1",
   });
   assert.equal(seen.cwd, await realpath(join(dir, "work")));
-  const requestBody = JSON.parse(await readFile(new URL("../.github/actions/review/request-body.json", import.meta.url), "utf8"));
-  assert.deepEqual(JSON.parse(seen.args[seen.args.indexOf("--json-schema") + 1]), requestBody.response_format.schema);
+  const schema = JSON.parse(await readFile(new URL("../.github/actions/review/answer-schema.json", import.meta.url), "utf8"));
+  assert.deepEqual(JSON.parse(seen.args[seen.args.indexOf("--json-schema") + 1]), schema);
   assert.equal(seen.stdin, "the material");
   assert.deepEqual(seen.home, []);
 });

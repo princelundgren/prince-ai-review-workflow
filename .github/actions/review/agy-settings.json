@@ -1,8 +1,0 @@
-{
-  "agentMode": "",
-  "toolPermission": "strict",
-  "allowNonWorkspaceAccess": false,
-  "permissions": {
-    "deny": ["command(*)", "write_file(*)", "read_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
-  }
-}

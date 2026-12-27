@@ -4,9 +4,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A GitHub Actions workflow and composite action that reviews pull requests across
-the configured models (by default `claude-opus-5-6-medium`, with `gemini-4-neon-high` stepping in
-when Claude gives no review; comma-separated multi-model lists run in parallel and merge into one
-review) using the same review checklist as [`prince-claude-pr-review-workflow`](https://github.com/princelundgren/prince-claude-pr-review-workflow)
+the configured Claude models (by default `claude-opus-5-6-medium`; a comma-separated list runs in
+parallel and merges into one review) using the same review checklist as [`prince-claude-pr-review-workflow`](https://github.com/princelundgren/prince-claude-pr-review-workflow)
 and posts one combined comment review (`## AI review of <sha>`) listing the models used.
 
 ## How to call
@@ -49,25 +48,15 @@ jobs:
 It needs the `CI_SECRETS_AWS_ACCOUNT` secret and a reader role
 that trusts the calling repository.
 
-### Private repositories, through Claude Code and Antigravity CLI
+### Private repositories, through Claude Code
 
-A private repository can run the review action itself with `call: antigravity`, on a self-hosted
-macOS runner that has Claude Code (`claude`) and Antigravity CLI (`agy`), so the review is paid by
-the runner user's own subscriptions and reads no API key. `claude-*` models run through Claude Code
-and all others through `agy`.
+A private repository can run the review action itself on a self-hosted runner that has Claude Code
+(`claude`), so the review is paid by the runner user's own subscription and reads no API key.
 
-For Claude, put a token from `claude setup-token` in `~/.config/ai-review/claude-oauth-token`, mode
-`0600`. It draws on the same usage limits as the subscription's interactive sessions. When it is
-missing, refused or out of quota, or Claude takes over 5 minutes, the review comes from `gemini-4-neon-high` and its models line says
-Claude was unavailable.
-
-`agy` is signed in by the runner's user from the desktop, and the action needs that also when only
-Claude is asked for.
-
-Sign `agy` in with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy` when running multiple models in
-parallel. When `~/.gemini/antigravity-cli/antigravity-oauth-token` exists, it takes precedence over
-the login keychain: each model gets its own `0600` copy (removed on step exit) and the keychain is
-not linked, avoiding macOS Keychain write races during OAuth token refresh.
+Put a token from `claude setup-token` in `~/.config/ai-review/claude-oauth-token`, mode `0600`. It
+draws on the same usage limits as the subscription's interactive sessions. When it is missing,
+refused or out of quota, or Claude takes over 12 minutes, the action posts a notice that says so
+instead of a review.
 
 ```yaml
 name: Gemini review
@@ -96,20 +85,12 @@ jobs:
       pull-requests: write
     steps:
       - uses: princelundgren/prince-gemini-pr-review-workflow/.github/actions/review@v1
-        with:
-          call: antigravity
 ```
 
 Claude Code runs with an empty home directory, no tools beyond the one that returns the answer, no
 MCP servers and none of the user's hooks, skills or `CLAUDE.md` files. Attachments are off, since an
 `@path` in the pull request's text would otherwise add that file of the runner's to the prompt. If
-it starts with another tool or an MCP server, its answer is thrown away and the fallback reviews.
-
-agy runs with a home directory of its own that holds only the review's settings, an agent whose
-one tool is `finish`, and either a copy of the runner's file-based OAuth token or a symlink to
-`Library/Keychains`. `finish` returns the answer in the schema the API call uses (`--json-schema`).
-agy still offers it `manage_task`, but any other tool step fails the run before anything is posted,
-as does a start without the review's settings and agent.
+it starts with another tool or an MCP server, its answer is thrown away.
 
 The runner runs as its user, with that user's keys and signed-in sessions, and under `pull_request`
 the workflow is the branch's own: anyone who can push a branch, people, apps and bots alike, can run
@@ -118,8 +99,6 @@ their own steps on it. So, before registering one:
 - Register it to the one repository, or to a runner group that only selected private repositories
   can use.
 - Keep "Run workflows from fork pull requests" off for those repositories.
-- Install it outside any git repository: agy loads agent files from every folder up to a
-  repository's root, and the action refuses to run there.
 
 ## License
 

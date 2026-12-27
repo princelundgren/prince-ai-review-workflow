@@ -13,18 +13,6 @@ const MAX_RAW_CHARACTERS = 4000;
 const REQUEST_TIMEOUT_MS = 30_000;
 const CUT_NOTICE = "\n\n_This review was cut to fit GitHub's size limit._";
 
-const GEMINI_EXIT_MEANINGS = new Map([
-  [1, "runtime or API failure"],
-  [2, "invalid usage"],
-  [3, "authentication failure"],
-]);
-
-/** @param {number} status the non-zero exit status of the gemini-api call */
-const geminiFailure = (status) => {
-  const meaning = GEMINI_EXIT_MEANINGS.get(status);
-  return `The gemini-api call failed with exit status ${status}${meaning ? ` (${meaning})` : ""}; the job log has the error.`;
-};
-
 /** @param {string} sha */
 const heading = (sha) => `## AI review of ${sha}`;
 
@@ -154,12 +142,10 @@ async function readIfPresent(path) {
  * Posts the model's answer as one COMMENT review. Never throws and never logs the model's text.
  * Returns `true` when a review posted and `false` when a failure notice was posted instead.
  * `earlierFailure`, when set, is the action's own account of what kept the model from answering, and is posted as the failure instead.
- * `geminiExitStatus`, when set and not 0, is the exit status of the failed gemini-api call; the notice names it
- * and leaves the error itself to the job log, where secrets are masked.
- * @param {{ repo: string, pr: number, sha: string, responseFile: string, diffFile: string, packReport: string, token: string, modelsLine?: string, earlierFailure?: string, geminiExitStatus?: number, fetch?: typeof fetch }} input
+ * @param {{ repo: string, pr: number, sha: string, responseFile: string, diffFile: string, packReport: string, token: string, modelsLine?: string, earlierFailure?: string, fetch?: typeof fetch }} input
  * @returns {Promise<boolean>}
  */
-export async function post({ repo, pr, sha, responseFile, diffFile, packReport, token, modelsLine, earlierFailure, geminiExitStatus, fetch: fetchImpl = fetch }) {
+export async function post({ repo, pr, sha, responseFile, diffFile, packReport, token, modelsLine, earlierFailure, fetch: fetchImpl = fetch }) {
   /** @param {{ body: string, comments: object[], commit_id?: string }} review @returns {Promise<number>} the HTTP status, 0 when the request never got one */
   async function submit(review) {
     try {
@@ -190,7 +176,6 @@ export async function post({ repo, pr, sha, responseFile, diffFile, packReport, 
   }
 
   if (earlierFailure) return postFailure(earlierFailure, "");
-  if (geminiExitStatus) return postFailure(geminiFailure(geminiExitStatus), "");
   /** @type {string} */
   let raw;
   try {
@@ -239,7 +224,7 @@ export async function post({ repo, pr, sha, responseFile, diffFile, packReport, 
 
 /**
  * The arguments of `post`, read from the variables `action.yml` sets. Throws `<NAME> is not set` for a missing
- * required one; an empty or non-numeric `GEMINI_EXIT_STATUS` is left unset.
+ * required one.
  * @param {Record<string, string | undefined>} env
  */
 export function readEnv(env) {
@@ -250,12 +235,10 @@ export function readEnv(env) {
     if (!value) throw new Error(`${name} is not set`);
     return value;
   });
-  const geminiExitStatus = Number.parseInt(env.GEMINI_EXIT_STATUS ?? "", 10);
   return {
     repo, pr: Number(pr), sha, responseFile, diffFile, packReport, token,
     modelsLine: env.MODELS_LINE || undefined,
     earlierFailure: env.EARLIER_FAILURE,
-    geminiExitStatus: Number.isNaN(geminiExitStatus) ? undefined : geminiExitStatus,
   };
 }
 

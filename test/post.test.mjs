@@ -137,43 +137,11 @@ test("post reports an empty response file as no answer", async () => {
 
 test("post posts the earlier step's failure instead of the response when one is given", async () => {
   const { stub, calls } = stubFetch([200]);
-  await post({ ...args, ...(await files(answerText([inlineFinding]))), earlierFailure: "gemini-api could not be installed", fetch: stub });
+  await post({ ...args, ...(await files(answerText([inlineFinding]))), earlierFailure: "Packing failed.", fetch: stub });
 
   assert.equal(calls.length, 1);
-  assert.match(calls[0].payload.body, /^## AI review of abc1234def\n\ngemini-api could not be installed$/);
+  assert.match(calls[0].payload.body, /^## AI review of abc1234def\n\nPacking failed\.$/);
   assert.deepEqual(calls[0].payload.comments, []);
-});
-
-test("post names a failed gemini-api call's exit status and what it means, not the response file", async () => {
-  /** @type {[number, string][]} */
-  const cases = [
-    [1, "The gemini-api call failed with exit status 1 (runtime or API failure); the job log has the error."],
-    [2, "The gemini-api call failed with exit status 2 (invalid usage); the job log has the error."],
-    [3, "The gemini-api call failed with exit status 3 (authentication failure); the job log has the error."],
-    [9, "The gemini-api call failed with exit status 9; the job log has the error."],
-  ];
-  for (const [geminiExitStatus, expected] of cases) {
-    const { stub, calls } = stubFetch([200]);
-    await post({ ...args, ...(await files(answerText([inlineFinding]))), geminiExitStatus, fetch: stub });
-    assert.equal(calls.length, 1);
-    assert.match(calls[0].payload.body, /^## AI review of abc1234def\n\n/);
-    assert.ok(calls[0].payload.body.endsWith(`\n\n${expected}`), calls[0].payload.body);
-    assert.deepEqual(calls[0].payload.comments, []);
-  }
-});
-
-test("post reads the response when the gemini-api exit status is 0 or unset", async () => {
-  for (const geminiExitStatus of [0, undefined]) {
-    const { stub, calls } = stubFetch([200]);
-    await post({ ...args, ...(await files(answerText([inlineFinding]))), geminiExitStatus, fetch: stub });
-    assert.equal(calls[0].payload.comments.length, 1);
-  }
-});
-
-test("an earlier step's failure wins over a gemini-api exit status", async () => {
-  const { stub, calls } = stubFetch([200]);
-  await post({ ...args, ...(await files(undefined)), earlierFailure: "Packing failed.", geminiExitStatus: 1, fetch: stub });
-  assert.ok(calls[0].payload.body.endsWith("\n\nPacking failed."));
 });
 
 test("post posts a failure body when the review itself is refused with another status", async () => {
@@ -325,7 +293,7 @@ test("reviewBody cuts a body over 65536 characters and ends with a line saying s
 });
 
 test("failureBody fences the raw text even when it contains a fence", () => {
-  const body = failureBody(sha, "Gemini's answer was rejected", "```\nsneaky\n```");
+  const body = failureBody(sha, "The answer was rejected", "```\nsneaky\n```");
   assert.match(body, /````\n```\nsneaky\n```\n````/);
 });
 
@@ -407,18 +375,12 @@ const requiredEnv = {
 test("readEnv maps the action's variables to post's arguments", () => {
   assert.deepEqual(readEnv(requiredEnv), {
     repo: "o/r", pr: 12, sha: "abc1234", responseFile: "/r.txt", diffFile: "/d.txt", packReport: "/p.json", token: "t",
-    modelsLine: undefined, earlierFailure: undefined, geminiExitStatus: undefined,
+    modelsLine: undefined, earlierFailure: undefined,
   });
 });
 
 test("readEnv passes EARLIER_FAILURE through", () => {
   assert.equal(readEnv({ ...requiredEnv, EARLIER_FAILURE: "x" }).earlierFailure, "x");
-});
-
-test("readEnv reads GEMINI_EXIT_STATUS as a number, and an empty or non-numeric one as unset", () => {
-  assert.equal(readEnv({ ...requiredEnv, GEMINI_EXIT_STATUS: "3" }).geminiExitStatus, 3);
-  assert.equal(readEnv({ ...requiredEnv, GEMINI_EXIT_STATUS: "" }).geminiExitStatus, undefined);
-  assert.equal(readEnv({ ...requiredEnv, GEMINI_EXIT_STATUS: "abc" }).geminiExitStatus, undefined);
 });
 
 test("readEnv names a missing required variable", () => {
@@ -429,7 +391,7 @@ test("readEnv names a missing required variable", () => {
 });
 
 test("reviewBody and failureBody include modelsLine directly under the heading when set", () => {
-  const modelsLine = "*Models: gemini-4-neon-high, claude-opus-5-5-medium*";
+  const modelsLine = "*Models: claude-sonnet-5-6-high, claude-opus-5-6-medium*";
   const body = reviewBody({
     sha, modelsLine, answer: { summary: { critical: "None.", suggestions: "None.", nits: "None.", checked: "Checked." }, findings: [] },
     inBody: [], dropped: [], diffCut: false,

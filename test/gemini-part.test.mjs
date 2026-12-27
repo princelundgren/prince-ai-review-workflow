@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import { readAnswer } from "../.github/actions/review/contract.mjs";
 
-test("the example answer in Gemini's prompt part passes the contract", async () => {
+test("the example answer in the prompt's answer part passes the contract", async () => {
   const part = await readFile(new URL("../.github/actions/review/gemini-part.md", import.meta.url), "utf8");
   const example = /^```json\n([\s\S]*?)\n```$/m.exec(part);
   assert.ok(example, "gemini-part.md has no ```json block");

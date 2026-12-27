@@ -6,8 +6,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { readAnswer } from "./contract.mjs";
 
-// Leaves the fallback model most of the 15 minutes ask-agy.sh gives all calls together.
-const TIMEOUT_MS = 5 * 60 * 1000;
+// Leaves the callers time to post: public pull requests wait 15 minutes for the review, jobs run 20.
+const TIMEOUT_MS = 12 * 60 * 1000;
 // The one tool Claude Code offers under --tools "" with --json-schema: it hands back the answer.
 const ANSWER_TOOL = "StructuredOutput";
 const SIGN_IN_ERRORS = new Set(["authentication_failed", "oauth_org_not_allowed", "account_on_hold", "billing_error"]);
@@ -94,7 +94,7 @@ export function ask({ claude, model, tokenFile, home, work, systemFile, material
   mkdirSync(home, { recursive: true });
   mkdirSync(work, { recursive: true });
   const actionDir = dirname(fileURLToPath(import.meta.url));
-  const schema = JSON.stringify(JSON.parse(readFileSync(join(actionDir, "request-body.json"), "utf8")).response_format.schema);
+  const schema = JSON.stringify(JSON.parse(readFileSync(join(actionDir, "answer-schema.json"), "utf8")));
   const run = spawnSync(claude, claudeArgs({ model, systemFile, schema }), {
     cwd: work,
     env: {

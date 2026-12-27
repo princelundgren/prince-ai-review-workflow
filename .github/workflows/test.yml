@@ -144,7 +144,7 @@ jobs:
 
           # check_post <pack> <prompt> <ask> <expected output>
           check_post() {
-            seen=$(PACK_OUTCOME="$1" PROMPT_OUTCOME="$2" AGY_OUTCOME="$3" \
+            seen=$(PACK_OUTCOME="$1" PROMPT_OUTCOME="$2" ASK_OUTCOME="$3" \
               GITHUB_ACTION_PATH="$RUNNER_TEMP/post-action" bash -eo pipefail "$RUNNER_TEMP/post.sh")
             [ "$seen" = "$4" ] || { printf '::error::Outcomes %s %s %s gave:\n%s\nnot:\n%s\n' "$1" "$2" "$3" "$seen" "$4"; exit 1; }
           }
@@ -152,7 +152,7 @@ jobs:
           # The script can't evaluate expressions, so the step's env is read for what feeds each variable.
           open='$''{{'
           for wire in 'PACK_OUTCOME=steps.pack.outcome' 'PROMPT_OUTCOME=steps.prompt.outcome' \
-            'AGY_OUTCOME=steps.ask-agy.outcome'; do
+            'ASK_OUTCOME=steps.ask.outcome'; do
             fed=$(yq ".runs.steps[] | select(.name == \"Post the review\") | .env.${wire%%=*}" .github/actions/review/action.yml)
             [ "$fed" = "$open ${wire#*=} }}" ] || { echo "::error::${wire%%=*} is fed by '$fed', not '${wire#*=}'."; exit 1; }
           done
@@ -161,144 +161,41 @@ jobs:
           check_post success success failure "The model call failed; the job log says why."
           check_post success success success ""
           mkdir -p "$RUNNER_TEMP/gemini"
-          echo "agy isn't signed in on this runner." > "$RUNNER_TEMP/gemini/call-failure.txt"
-          check_post success success failure "agy isn't signed in on this runner."
+          echo "Claude hit its usage limit." > "$RUNNER_TEMP/gemini/call-failure.txt"
+          check_post success success success "Claude hit its usage limit."
+          check_post success success failure "Claude hit its usage limit."
           rm "$RUNNER_TEMP/gemini/call-failure.txt"
 
-      - name: Check that the action reviews only private repositories, on macOS
+      - name: Check that the action reviews only private repositories
         run: |
-          yq '.runs.steps[] | select(.name == "Check the repository and runner") | .run' .github/actions/review/action.yml > "$RUNNER_TEMP/check-repository.sh"
-          VISIBILITY=private RUNNER_OS=macOS bash -eo pipefail "$RUNNER_TEMP/check-repository.sh"
-          for refused in "public macOS" "internal macOS" " macOS" "private Linux"; do
-            if VISIBILITY="${refused% *}" RUNNER_OS="${refused#* }" bash -eo pipefail "$RUNNER_TEMP/check-repository.sh" > /dev/null; then
-              echo "::error::'$refused' passed."
+          yq '.runs.steps[] | select(.name == "Check the repository") | .run' .github/actions/review/action.yml > "$RUNNER_TEMP/check-repository.sh"
+          VISIBILITY=private bash -eo pipefail "$RUNNER_TEMP/check-repository.sh"
+          for visibility in public internal ""; do
+            if VISIBILITY="$visibility" bash -eo pipefail "$RUNNER_TEMP/check-repository.sh" > /dev/null; then
+              echo "::error::A repository with the visibility '$visibility' passed."
               exit 1
             fi
           done
 
-      # Runs the action's own "Ask the models" script with a stand-in for agy that
-      # records what it was given and answers with a locked-down stream, so the check fails if env -i
-      # lets anything else through, agy's home holds more than the review's files, or a flag changes.
-      - name: Check what agy gets, and that a temporary folder inside a repository stops it
+      # Runs the action's own "Ask the models" script with a stand-in for Claude Code that answers with
+      # the model it was given. What the process gets is claude.test.mjs's to check.
+      - name: Check which models answer, and what a failure leaves for the post step
         run: |
-          script="$RUNNER_TEMP/ask-agy.sh"
-          yq '.runs.steps[] | select(.id == "ask-agy") | .run' .github/actions/review/action.yml > "$script"
+          script="$RUNNER_TEMP/ask.sh"
+          yq '.runs.steps[] | select(.id == "ask") | .run' .github/actions/review/action.yml > "$script"
           temp=$(realpath "$(mktemp -d)")
           user_home="$temp/user"
-          mkdir -p "$temp/bin" "$temp/gemini" "$user_home/Library/Keychains"
+          mkdir -p "$temp/bin" "$temp/gemini" "$user_home/.config/ai-review"
+          echo "the system prompt" > "$temp/gemini/system.md"
+          echo "the material" > "$temp/gemini/material.md"
           {
             echo "#!$(command -v node)"
-            echo "const recordDir = '$temp/records';"
             cat <<'STUB'
-          const fs = require("node:fs");
-          const path = require("node:path");
-          fs.mkdirSync(recordDir, { recursive: true });
-          const list = (dir, prefix = "") => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
-            entry.isDirectory() ? list(path.join(dir, entry.name), `${prefix}${entry.name}/`) : [`${prefix}${entry.name}`]);
-          const args = process.argv.slice(2);
-          const model = args[args.indexOf("--model") + 1];
-          const home = process.env.HOME;
-          fs.writeFileSync(path.join(recordDir, `${model}.json`), JSON.stringify({
-            env: process.env, args, cwd: process.cwd(), stdin: fs.readFileSync(0, "utf8"),
-            home: list(home).sort(),
-            keychains: fs.existsSync(path.join(home, "Library/Keychains")) ? fs.readlinkSync(path.join(home, "Library/Keychains")) : null,
-            tokenStat: fs.existsSync(path.join(home, ".gemini/antigravity-cli/antigravity-oauth-token"))
-              ? { isSymlink: fs.lstatSync(path.join(home, ".gemini/antigravity-cli/antigravity-oauth-token")).isSymbolicLink(),
-                  mode: fs.lstatSync(path.join(home, ".gemini/antigravity-cli/antigravity-oauth-token")).mode & 0o777,
-                  content: fs.readFileSync(path.join(home, ".gemini/antigravity-cli/antigravity-oauth-token"), "utf8") }
-              : null,
-          }));
+          const model = process.argv[process.argv.indexOf("--model") + 1];
           const answer = {
             summary: { critical: "None.", suggestions: "None.", nits: "None.", checked: `Checked by ${model}.` },
             findings: [{ severity: "🟡", path: "src/a.js", line: 10, side: "RIGHT", body: `Finding from ${model}.` }],
           };
-          const events = [
-            { event: "init", init: { permission_mode: "strict", agent: "gemini-review" } },
-            { event: "step_update", step_update: { step_type: "agent_response" } },
-            { event: "step_update", step_update: { step_type: "finish" } },
-            { event: "result", result: { status: "SUCCESS", response: "free text", structured_output: answer } },
-          ];
-          process.stdout.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""));
-          STUB
-          } > "$temp/bin/agy"
-          chmod +x "$temp/bin/agy"
-          echo "the system prompt" > "$temp/gemini/system.md"
-          echo "the material" > "$temp/gemini/material.md"
-
-          MODELS="gemini-4-neon-high,gemini-4-carbon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-            bash -eo pipefail "$script"
-          [ ! -e "$temp/gemini/call-failure.txt" ] || { echo "::error::The call failed: $(cat "$temp/gemini/call-failure.txt")"; exit 1; }
-          node -e '
-            const assert = require("node:assert/strict");
-            const fs = require("node:fs");
-            const { join } = require("node:path");
-            const [temp, userHome] = process.argv.slice(1);
-            const requestBody = JSON.parse(fs.readFileSync(".github/actions/review/request-body.json", "utf8"));
-            const models = ["gemini-4-neon-high", "gemini-4-carbon-high"];
-            models.forEach((model, i) => {
-              const idx = String(i + 1);
-              const seen = JSON.parse(fs.readFileSync(join(temp, "records", model + ".json"), "utf8"));
-              assert.deepEqual(seen.env, { PATH: "/usr/bin:/bin", HOME: join(temp, "gemini-home", idx), AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
-              assert.deepEqual(seen.args, ["--agent", "gemini-review", "--model", model, "--print-timeout", "15m",
-                "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json",
-                "--json-schema", join(temp, "gemini/models", idx, "answer-schema.json")]);
-              assert.deepEqual(JSON.parse(fs.readFileSync(join(temp, "gemini/models", idx, "answer-schema.json"), "utf8")), requestBody.response_format.schema);
-              assert.equal(seen.cwd, join(temp, "gemini-work", idx));
-              assert.deepEqual(seen.home, [".gemini/antigravity-cli/settings.json", ".gemini/config/agents/gemini-review.md", "Library/Keychains"]);
-              assert.equal(seen.keychains, join(userHome, "Library/Keychains"));
-              assert.equal(seen.stdin, JSON.stringify({ event: "user", message: { content: "the material\n" } }) + "\n");
-            });
-            const merged = JSON.parse(fs.readFileSync(join(temp, "gemini/response.txt"), "utf8"));
-            assert.equal(merged.findings.length, 1);
-            assert.match(merged.findings[0].body, /^\[Both\]/);
-            assert.equal(fs.readFileSync(join(temp, "gemini/models-line.txt"), "utf8"), "*Models: gemini-4-neon-high, gemini-4-carbon-high*");
-          ' "$temp" "$user_home"
-
-          # File-based token storage: each model gets its own 0600 copy and AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1,
-          # with no Library/Keychains symlink so parallel agy runs cannot race on macOS Keychain.
-          rm -rf "$temp/records"
-          mkdir -p "$user_home/.gemini/antigravity-cli"
-          printf '%s' '{"token":"dummy"}' > "$user_home/.gemini/antigravity-cli/antigravity-oauth-token"
-          MODELS="gemini-4-neon-high,gemini-4-carbon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-            bash -eo pipefail "$script"
-          [ ! -e "$temp/gemini/call-failure.txt" ] || { echo "::error::The file-token call failed: $(cat "$temp/gemini/call-failure.txt")"; exit 1; }
-          node -e '
-            const assert = require("node:assert/strict");
-            const fs = require("node:fs");
-            const { join } = require("node:path");
-            const [temp] = process.argv.slice(1);
-            ["gemini-4-neon-high", "gemini-4-carbon-high"].forEach((model, i) => {
-              const idx = String(i + 1);
-              const seen = JSON.parse(fs.readFileSync(join(temp, "records", model + ".json"), "utf8"));
-              assert.deepEqual(seen.env, {
-                PATH: "/usr/bin:/bin",
-                HOME: join(temp, "gemini-home", idx),
-                AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-                AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
-              });
-              assert.deepEqual(seen.home, [
-                ".gemini/antigravity-cli/antigravity-oauth-token",
-                ".gemini/antigravity-cli/settings.json",
-                ".gemini/config/agents/gemini-review.md",
-              ]);
-              assert.equal(seen.keychains, null);
-              assert.deepEqual(seen.tokenStat, { isSymlink: false, mode: 0o600, content: "{\"token\":\"dummy\"}" });
-            });
-          ' "$temp"
-          [ ! -e "$temp/gemini-home" ] || { echo "::error::$temp/gemini-home was not scrubbed on step exit."; exit 1; }
-
-          # File-token-only (no Library/Keychains): still succeeds.
-          rm -rf "$temp/records" "$user_home/Library"
-          MODELS="gemini-4-neon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-            bash -eo pipefail "$script"
-          [ ! -e "$temp/gemini/call-failure.txt" ] || { echo "::error::File-token-only call failed: $(cat "$temp/gemini/call-failure.txt")"; exit 1; }
-
-          # A claude-* model runs through Claude Code, never agy; without a token Neon reviews instead.
-          rm -rf "$temp/records"
-          {
-            echo "#!$(command -v node)"
-            cat <<'STUB'
-          const answer = { summary: { critical: "None.", suggestions: "None.", nits: "None.", checked: "Checked by Claude." }, findings: [] };
           const events = [
             { type: "system", subtype: "init", tools: ["StructuredOutput"], mcp_servers: [] },
             { type: "result", subtype: "success", is_error: false, structured_output: answer },
@@ -307,204 +204,43 @@ jobs:
           STUB
           } > "$temp/bin/claude"
           chmod +x "$temp/bin/claude"
-          # check_claude <expected models line> <expected text in the review>
-          check_claude() {
-            rm -f "$temp/gemini/response.txt" "$temp/gemini/call-failure.txt"
-            MODELS="claude-opus-5-6-medium" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
+
+          # ask <models>: its exit status is the script's.
+          ask() {
+            rm -f "$temp/gemini/response.txt" "$temp/gemini/call-failure.txt" "$temp/gemini/models-line.txt"
+            MODELS="$1" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
               bash -eo pipefail "$script"
-            seen=$(cat "$temp/gemini/models-line.txt")
-            [ "$seen" = "$1" ] || { echo "::error::The models line was '$seen', not '$1'."; exit 1; }
-            grep -q "$2" "$temp/gemini/response.txt" || { echo "::error::The review isn't the one $2."; exit 1; }
           }
-          check_claude "*Models: gemini-4-neon-high (claude-opus-5-6-medium unavailable)*" "Checked by gemini-4-neon-high"
-          mkdir -p "$user_home/.config/ai-review"
+          # holds <file> <text>
+          holds() {
+            grep -qF -- "$2" "$temp/gemini/$1" || { echo "::error::$1 doesn't hold '$2': $(cat "$temp/gemini/$1")"; exit 1; }
+          }
+
+          ask claude-opus-5-6-medium
+          holds models-line.txt "*Models: (claude-opus-5-6-medium unavailable)*"
+          holds call-failure.txt "claude-opus-5-6-medium: This runner has no Claude token."
+          [ ! -e "$temp/gemini/response.txt" ] || { echo "::error::A review without a token left an answer."; exit 1; }
+
           echo "a-token" > "$user_home/.config/ai-review/claude-oauth-token"
-          rm -rf "$temp/records"
-          check_claude "*Models: claude-opus-5-6-medium*" "Checked by Claude"
-          [ ! -e "$temp/records" ] || { echo "::error::agy ran although Claude answered."; exit 1; }
-          sed -i.bak 's/findings: \[\]/findings: [{ severity: "🟡", path: "a", line: 1, side: "RIGHT", body: "" }]/' "$temp/bin/claude"
-          check_claude "*Models: gemini-4-neon-high (claude-opus-5-6-medium unavailable)*" "Checked by gemini-4-neon-high"
-          # Only a claude-* model gets the fallback.
-          rm -rf "$temp/records"
-          mv "$temp/bin/agy" "$temp/bin/agy-answers"
-          printf '#!/bin/sh\necho "$@" >> "%s"\nexit 1\n' "$temp/agy-calls" > "$temp/bin/agy"
-          chmod +x "$temp/bin/agy"
-          MODELS="gemini-4-carbon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-            bash -eo pipefail "$script"
-          if grep -q neon "$temp/agy-calls"; then echo "::error::Neon stepped in for a model that isn't Claude."; exit 1; fi
-          [ -s "$temp/gemini/call-failure.txt" ] || { echo "::error::A failed carbon call left no notice."; exit 1; }
-          rm -f "$temp/gemini/call-failure.txt" "$temp/bin/agy"
-          mv "$temp/bin/agy-answers" "$temp/bin/agy"
+          ask claude-opus-5-6-medium
+          holds models-line.txt "*Models: claude-opus-5-6-medium*"
+          holds response.txt "Checked by claude-opus-5-6."
+          [ ! -e "$temp/gemini/call-failure.txt" ] || { echo "::error::An answered review left a failure."; exit 1; }
+          [ ! -e "$temp/gemini-home" ] || { echo "::error::$temp/gemini-home was not removed on exit."; exit 1; }
 
-          # Refreshed OAuth token is atomically written back only when token.expiry is strictly newer,
-          # and a single transient pre-session auth failure is retried once after re-copying the runner's token.
-          {
-            echo "#!$(command -v node)"
-            echo "const stateFile = '$temp/refresh-state.json';"
-            echo "const sharedTokenFile = '$user_home/.gemini/antigravity-cli/antigravity-oauth-token';"
-            cat <<'STUB'
-          const fs = require("node:fs");
-          const path = require("node:path");
-          const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-          state.calls += 1;
-          const tokenPath = path.join(process.env.HOME, ".gemini/antigravity-cli/antigravity-oauth-token");
-          state.seenTokens = state.seenTokens || [];
-          state.seenTokens.push(JSON.parse(fs.readFileSync(tokenPath, "utf8")).token.access_token);
-          if (state.mode === "failFirst" && state.calls === 1) {
-            if (state.siblingToken) fs.writeFileSync(sharedTokenFile, JSON.stringify(state.siblingToken), { mode: 0o600 });
-            fs.writeFileSync(stateFile, JSON.stringify(state));
-            process.stdout.write(JSON.stringify({ event: "result", result: { status: "ERROR", error: "authentication failed or timed out" } }) + "\n");
-            process.exit(1);
-          }
-          if (state.mode === "failAlways") {
-            fs.writeFileSync(stateFile, JSON.stringify(state));
-            process.stdout.write(JSON.stringify({ event: "result", result: { status: "ERROR", error: "authentication failed or timed out" } }) + "\n");
-            process.exit(1);
-          }
-          if (state.mode === "postInitError") {
-            fs.writeFileSync(stateFile, JSON.stringify(state));
-            const events = [
-              { event: "init", init: { permission_mode: "strict", agent: "gemini-review" } },
-              { event: "result", result: { status: "ERROR", error: "INTERNAL" } },
-            ];
-            process.stdout.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""));
-            process.exit(1);
-          }
-          if (state.mode === "quotaError") {
-            fs.writeFileSync(stateFile, JSON.stringify(state));
-            const events = [
-              { event: "init", init: { permission_mode: "strict", agent: "gemini-review" } },
-              { event: "result", result: { status: "ERROR", error: "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4m52s." } },
-            ];
-            process.stdout.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""));
-            process.stderr.write(
-              'error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4m52s.\n' +
-              'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4m52s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":true}\n',
-            );
-            process.exit(3);
-          }
-          if (state.mode === "quotaStderrOnly") {
-            fs.writeFileSync(stateFile, JSON.stringify(state));
-            const events = [
-              { event: "init", init: { permission_mode: "strict", agent: "gemini-review" } },
-              { event: "result", result: { status: "ERROR", error: "upstream failure" } },
-            ];
-            process.stdout.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""));
-            process.stderr.write('AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http"}\n');
-            process.exit(3);
-          }
-          fs.writeFileSync(stateFile, JSON.stringify(state));
-          if (state.writeToken) {
-            fs.writeFileSync(tokenPath, JSON.stringify(state.writeToken), { mode: 0o600 });
-          }
-          const answer = {
-            summary: { critical: "None.", suggestions: "None.", nits: "None.", checked: "Checked." },
-            findings: [],
-          };
-          const events = [
-            { event: "init", init: { permission_mode: "strict", agent: "gemini-review" } },
-            { event: "step_update", step_update: { step_type: "finish" } },
-            { event: "result", result: { status: "SUCCESS", response: "{}", structured_output: answer } },
-          ];
-          process.stdout.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""));
-          STUB
-          } > "$temp/bin/agy"
-          chmod +x "$temp/bin/agy"
-          printf '%s' '{"token":{"access_token":"old","refresh_token":"r1","expiry":"2026-12-07T18:00:00Z"}}' > "$user_home/.gemini/antigravity-cli/antigravity-oauth-token"
-          printf '%s' '{"calls":0,"mode":"failFirst","siblingToken":{"token":{"access_token":"from-sibling","refresh_token":"r1","expiry":"2026-12-07T18:30:00Z"}},"writeToken":{"token":{"access_token":"new","refresh_token":"r1","expiry":"2026-12-07T19:00:00Z"}}}' > "$temp/refresh-state.json"
-          AGY_AUTH_RETRY_DELAY_SECONDS=0 MODELS="gemini-4-neon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-            bash -eo pipefail "$script"
-          [ ! -e "$temp/gemini/call-failure.txt" ] || { echo "::error::Auth-retry call failed: $(cat "$temp/gemini/call-failure.txt")"; exit 1; }
-          node -e '
-            const assert = require("node:assert/strict");
-            const fs = require("node:fs");
-            const [stateFile, tokenFile] = process.argv.slice(1);
-            const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-            assert.equal(state.calls, 2);
-            assert.deepEqual(state.seenTokens, ["old", "from-sibling"]);
-            assert.equal(JSON.parse(fs.readFileSync(tokenFile, "utf8")).token.access_token, "new");
-            assert.equal(fs.lstatSync(tokenFile).mode & 0o777, 0o600);
-          ' "$temp/refresh-state.json" "$user_home/.gemini/antigravity-cli/antigravity-oauth-token"
+          # The external runner names the action's folder in REVIEW_ACTION_DIR instead.
+          rm "$temp/gemini/response.txt"
+          MODELS=claude-opus-5-6-medium PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" \
+            REVIEW_ACTION_DIR="$PWD/.github/actions/review" bash .github/actions/review/ask-agy.sh
+          holds response.txt "Checked by claude-opus-5-6."
 
-          # Older, equal, or malformed/incomplete token payloads never overwrite a valid runner token file.
-          for payload in \
-            '{"token":{"access_token":"stale","refresh_token":"r1","expiry":"2026-12-07T17:00:00Z"}}' \
-            '{"token":{"access_token":"same-exp","refresh_token":"r1","expiry":"2026-12-07T19:00:00Z"}}' \
-            '{"token":{"access_token":"no-refresh","refresh_token":"","expiry":"2026-12-07T20:00:00Z"}}' \
-            '{"token":{"access_token":"num-exp","refresh_token":"r1","expiry":9999}}'; do
-            printf '{"calls":0,"mode":"ok","writeToken":%s}' "$payload" > "$temp/refresh-state.json"
-            AGY_AUTH_RETRY_DELAY_SECONDS=0 MODELS="gemini-4-neon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-              bash -eo pipefail "$script"
-            node -e '
-              const assert = require("node:assert/strict");
-              const fs = require("node:fs");
-              assert.equal(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).token.access_token, "new");
-            ' "$user_home/.gemini/antigravity-cli/antigravity-oauth-token"
+          ask "claude-opus-5-6-medium, claude-sonnet-5-6-high"
+          holds models-line.txt "*Models: claude-opus-5-6-medium, claude-sonnet-5-6-high*"
+          holds response.txt "[Both]"
+
+          for models in gemini-4-neon-high "claude-opus-5-6-medium,gemini-4-neon-high"; do
+            if ask "$models"; then echo "::error::The models '$models' passed."; exit 1; fi
+            holds call-failure.txt "only claude-* models, not 'gemini-4-neon-high'"
           done
-
-          # Persistent pre-session auth failure stops after 1 retry (2 calls total) and writes call-failure.txt.
-          printf '%s' '{"calls":0,"mode":"failAlways"}' > "$temp/refresh-state.json"
-          AGY_AUTH_RETRY_DELAY_SECONDS=0 MODELS="gemini-4-neon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-            bash -eo pipefail "$script"
-          grep -q "isn't signed in" "$temp/gemini/call-failure.txt" || { echo "::error::Persistent auth failure missing notice."; exit 1; }
-          node -e 'const assert = require("node:assert/strict"), fs = require("node:fs"); assert.equal(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).calls, 2);' "$temp/refresh-state.json"
-          rm -f "$temp/gemini/call-failure.txt"
-
-          # Post-init non-auth failure is never retried (1 call total).
-          printf '%s' '{"calls":0,"mode":"postInitError"}' > "$temp/refresh-state.json"
-          AGY_AUTH_RETRY_DELAY_SECONDS=0 MODELS="gemini-4-neon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-            bash -eo pipefail "$script"
-          grep -q "status ERROR" "$temp/gemini/call-failure.txt" || { echo "::error::Post-init error missing notice."; exit 1; }
-          node -e 'const assert = require("node:assert/strict"), fs = require("node:fs"); assert.equal(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).calls, 1);' "$temp/refresh-state.json"
-          rm -f "$temp/gemini/call-failure.txt"
-
-          # Quota exhaustion is reported with a canned notice (including bounded reset time), never retried, and still logged to stderr.
-          printf '%s' '{"calls":0,"mode":"quotaError"}' > "$temp/refresh-state.json"
-          AGY_AUTH_RETRY_DELAY_SECONDS=0 MODELS="gemini-4-neon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-            bash -eo pipefail "$script" 2> "$temp/quota-stderr.log"
-          grep -q "agy hit its quota limit (resets in 4m52s); the job log has its errors." "$temp/gemini/call-failure.txt" || { echo "::error::Quota error missing canned notice: $(cat "$temp/gemini/call-failure.txt")"; exit 1; }
-          grep -q 'AGY_ERROR:' "$temp/quota-stderr.log" || { echo "::error::Quota stderr was not replayed to job log."; exit 1; }
-          node -e 'const assert = require("node:assert/strict"), fs = require("node:fs"); assert.equal(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).calls, 1);' "$temp/refresh-state.json"
-          rm -f "$temp/gemini/call-failure.txt" "$temp/quota-stderr.log"
-
-          # Stderr-only AGY_ERROR RESOURCE_EXHAUSTED still produces the canned quota notice.
-          printf '%s' '{"calls":0,"mode":"quotaStderrOnly"}' > "$temp/refresh-state.json"
-          AGY_AUTH_RETRY_DELAY_SECONDS=0 MODELS="gemini-4-neon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-            bash -eo pipefail "$script" 2> /dev/null
-          grep -q "agy hit its quota limit; the job log has its errors." "$temp/gemini/call-failure.txt" || { echo "::error::Stderr-only quota error missing canned notice: $(cat "$temp/gemini/call-failure.txt")"; exit 1; }
-          node -e 'const assert = require("node:assert/strict"), fs = require("node:fs"); assert.equal(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).calls, 1);' "$temp/refresh-state.json"
-          rm -f "$temp/gemini/call-failure.txt"
-
-          # Empty token file: fails fast rather than silently falling back to Keychain.
-          : > "$user_home/.gemini/antigravity-cli/antigravity-oauth-token"
-          if MODELS="gemini-4-neon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-            bash -eo pipefail "$script"; then
-            echo "::error::An empty token file passed."
-            exit 1
-          fi
-          grep -q 'empty or unreadable' "$temp/gemini/call-failure.txt" || { echo "::error::Unexpected empty-token failure: $(cat "$temp/gemini/call-failure.txt")"; exit 1; }
-          rm -f "$temp/gemini/call-failure.txt"
-
-          # Neither token file nor Library/Keychains: fails fast with call-failure.txt.
-          bare_home="$temp/bare-user"
-          mkdir -p "$bare_home"
-          if MODELS="gemini-4-neon-high" PATH="$temp/bin:$PATH" HOME="$bare_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-            bash -eo pipefail "$script"; then
-            echo "::error::A user home with neither token file nor Library/Keychains passed."
-            exit 1
-          fi
-          grep -q 'no agy token file or login keychain' "$temp/gemini/call-failure.txt" || { echo "::error::Unexpected missing-auth failure: $(cat "$temp/gemini/call-failure.txt")"; exit 1; }
-          rm -f "$temp/gemini/call-failure.txt"
-          mkdir -p "$user_home/Library/Keychains"
-          rm -f "$user_home/.gemini/antigravity-cli/antigravity-oauth-token"
-
-          inside=$(realpath "$(mktemp -d)")
-          git init -q "$inside"
-          mkdir -p "$inside/gemini"
-          cp "$temp/gemini/system.md" "$temp/gemini/material.md" "$inside/gemini/"
-          if MODELS="gemini-4-neon-high" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$inside" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
-            bash -eo pipefail "$script"; then
-            echo "::error::A temporary folder inside a git repository passed."
-            exit 1
-          fi
-          grep -q 'inside a git repository' "$inside/gemini/call-failure.txt" || { echo "::error::No reason was written for the git repository."; exit 1; }
+          if ask ""; then echo "::error::An empty model list passed."; exit 1; fi
+          holds call-failure.txt "No models were configured"

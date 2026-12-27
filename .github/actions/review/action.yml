@@ -1,15 +1,13 @@
-# Reviews the pull request that started the job in one call per model, through Claude Code with no
-# tools or Antigravity CLI, where any tool call fails the run, and posts one COMMENT review whose body starts "## AI review of <head sha>". The calling job owns the runner, the
-# token's permissions, the timeout (over the calls' own 15 minutes) and the rest of the gate.
+# Reviews the pull request that started the job in one Claude Code call per model, with no tools, and
+# posts one COMMENT review whose body starts "## AI review of <head sha>". The calling job owns the
+# runner, the token's permissions, the timeout (over the calls' own 12 minutes) and the rest of the gate.
 name: AI review
-description: Reviews a pull request in parallel across the configured Claude and Antigravity models and posts one combined comment review.
+description: Reviews a pull request in parallel across the configured Claude models and posts one combined comment review.
 inputs:
   models:
     description: >-
-      Comma-separated model IDs to run in parallel and merge into one review. A claude-* model runs
-      through Claude Code, with an optional effort level at its end, and any other through
-      Antigravity. When a claude-* model is asked for and no model answers, gemini-4-neon-high
-      reviews instead.
+      Comma-separated claude-* model IDs, each with an optional effort level at its end, to run in
+      parallel and merge into one review.
     # External dispatchers read inputs.models.default directly; keep this key path and comma-separated format.
     default: claude-opus-5-6-medium
   review-prompt:
@@ -33,9 +31,9 @@ inputs:
 runs:
   using: composite
   steps:
-    # The model reads text the pull request's author controls, in a job that holds the
-    # runner user's Claude token and agy sign-in, so the review runs only for a pull request from
-    # a branch here, whatever the calling job checks.
+    # The model reads text the pull request's author controls, in a job that holds the runner user's
+    # Claude token, so the review runs only for a pull request from a branch here, whatever the
+    # calling job checks.
     - name: Refuse anything but a pull request from this repository
       shell: bash
       env:
@@ -47,15 +45,14 @@ runs:
           exit 1
         fi
 
-    # The models run as the runner's user, who holds a Claude token and a signed-in agy, so the action
-    # stays on the private repositories it is meant for.
-    - name: Check the repository and runner
+    # The job runs as the runner's user, whose Claude token it can read, so the action stays on the
+    # private repositories it is meant for.
+    - name: Check the repository
       shell: bash
       env:
         VISIBILITY: ${{ github.event.repository.visibility }}
       run: |
         [ "$VISIBILITY" = private ] || { echo "::error::The action reviews only private repositories; this one's visibility is '$VISIBILITY'."; exit 1; }
-        [ "$RUNNER_OS" = macOS ] || { echo "::error::The action needs a macOS runner for agy's sign-in."; exit 1; }
 
     # fetch-depth: 2 fetches the merge commit and its two parents (base = HEAD^1, head = HEAD^2)
     # so fetch-diff.sh can fall back to local git diff when GitHub's 300-file diff or 3,000-file
@@ -182,20 +179,10 @@ runs:
         esac
         printf '%s\n\n%s\n' "$shared" "$(cat "$GITHUB_ACTION_PATH/gemini-part.md")" > "$RUNNER_TEMP/gemini/system.md"
 
-    # agy reads its settings and agents from $HOME, so the job gives it a fresh one with only the
-    # review's: none of the user's settings, permission grants, rules or hooks apply. When the
-    # runner holds a file-based sign-in (~/.gemini/antigravity-cli/antigravity-oauth-token, made
-    # with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy), each model gets its own copy so parallel agy
-    # runs never race on macOS Keychain during OAuth token refresh. Otherwise, macOS finds the
-    # login keychain under $HOME/Library/Keychains, so that folder alone is linked to the user's.
-    # env -i leaves the job's token and whatever GITHUB_ENV set out of agy's process, and the empty
-    # working directory gives it no workspace files to load. Homebrew's agy wrapper sets
-    # AGY_CLI_DISABLE_AUTO_UPDATE, so it is passed here for an agy installed otherwise.
-    #
-    # Claude Code gets the same treatment in claude.mjs, with a token from
-    # ~/.config/ai-review/claude-oauth-token instead of a sign-in.
+    # claude.mjs gives Claude Code an empty home and working directory and only the token from
+    # ~/.config/ai-review/claude-oauth-token, so none of the user's settings or the job's variables apply.
     - name: Ask the models
-      id: ask-agy
+      id: ask
       if: ${{ steps.pack.outputs.head-moved != 'true' }}
       continue-on-error: true
       shell: bash
@@ -216,7 +203,7 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         PACK_OUTCOME: ${{ steps.pack.outcome }}
         PROMPT_OUTCOME: ${{ steps.prompt.outcome }}
-        AGY_OUTCOME: ${{ steps.ask-agy.outcome }}
+        ASK_OUTCOME: ${{ steps.ask.outcome }}
         MODELS_LINE: ''
         EARLIER_FAILURE: ''
       run: |
@@ -231,7 +218,7 @@ runs:
         elif [ -s "$RUNNER_TEMP/gemini/call-failure.txt" ]; then
           EARLIER_FAILURE=$(cat "$RUNNER_TEMP/gemini/call-failure.txt")
           export EARLIER_FAILURE
-        elif [ "$AGY_OUTCOME" = failure ]; then
+        elif [ "$ASK_OUTCOME" = failure ]; then
           export EARLIER_FAILURE="The model call failed; the job log says why."
         fi
         RESPONSE_FILE="$RUNNER_TEMP/gemini/response.txt" \

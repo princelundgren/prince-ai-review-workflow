@@ -293,7 +293,7 @@ test("reviewBody cuts a body over 65536 characters and ends with a line saying s
 });
 
 test("failureBody fences the raw text even when it contains a fence", () => {
-  const body = failureBody(sha, "Gemini's answer was rejected", "```\nsneaky\n```");
+  const body = failureBody(sha, "The answer was rejected", "```\nsneaky\n```");
   assert.match(body, /````\n```\nsneaky\n```\n````/);
 });
 
@@ -391,7 +391,7 @@ test("readEnv names a missing required variable", () => {
 });
 
 test("reviewBody and failureBody include modelsLine directly under the heading when set", () => {
-  const modelsLine = "*Models: gemini-4-neon-high, claude-opus-5-5-medium*";
+  const modelsLine = "*Models: claude-sonnet-5-6-high, claude-opus-5-6-medium*";
   const body = reviewBody({
     sha, modelsLine, answer: { summary: { critical: "None.", suggestions: "None.", nits: "None.", checked: "Checked." }, findings: [] },
     inBody: [], dropped: [], diffCut: false,

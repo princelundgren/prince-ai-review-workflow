@@ -1,16 +1,9 @@
-# Reviews the pull request that started the job in one call per model, through Claude Code or the
-# Gemini API with no tools or Antigravity CLI, where any tool call fails the run, and posts one
-# COMMENT review whose body starts "## AI review of <head sha>". The calling job owns the runner, the
+# Reviews the pull request that started the job in one call per model, through Claude Code with no
+# tools or Antigravity CLI, where any tool call fails the run, and posts one COMMENT review whose body starts "## AI review of <head sha>". The calling job owns the runner, the
 # token's permissions, the timeout (over the calls' own 15 minutes) and the rest of the gate.
 name: AI review
 description: Reviews a pull request in parallel across the configured Claude and Antigravity models and posts one combined comment review.
 inputs:
-  call:
-    description: >-
-      antigravity (default), Claude Code and Antigravity CLI (agy) on the runner user's own
-      subscriptions, for a private repository on a self-hosted macOS runner whose user has signed
-      them in; or api.
-    default: antigravity
   models:
     description: >-
       Comma-separated model IDs to run in parallel and merge into one review. A claude-* model runs
@@ -19,9 +12,6 @@ inputs:
       reviews instead.
     # External dispatchers read inputs.models.default directly; keep this key path and comma-separated format.
     default: claude-opus-5-6-medium
-  gemini-api-key:
-    description: The Gemini API key, for the api call.
-    default: ''
   review-prompt:
     description: >-
       A review prompt in review-prompt.md's form (an HTML comment ending in a line that is exactly
@@ -43,8 +33,8 @@ inputs:
 runs:
   using: composite
   steps:
-    # The model reads text the pull request's author controls, in a job that holds the Gemini key or
-    # the runner user's Claude token and agy sign-in, so the review runs only for a pull request from
+    # The model reads text the pull request's author controls, in a job that holds the
+    # runner user's Claude token and agy sign-in, so the review runs only for a pull request from
     # a branch here, whatever the calling job checks.
     - name: Refuse anything but a pull request from this repository
       shell: bash
@@ -57,24 +47,15 @@ runs:
           exit 1
         fi
 
-    # The antigravity call runs as the runner's user, who holds a Claude token and a signed-in agy, so it
+    # The models run as the runner's user, who holds a Claude token and a signed-in agy, so the action
     # stays on the private repositories it is meant for.
-    - name: Check the call
+    - name: Check the repository and runner
       shell: bash
       env:
-        CALL: ${{ inputs.call }}
-        HAS_KEY: ${{ inputs.gemini-api-key != '' }}
         VISIBILITY: ${{ github.event.repository.visibility }}
       run: |
-        case "$CALL" in
-          api)
-            [ "$HAS_KEY" = true ] || { echo "::error::The api call needs gemini-api-key."; exit 1; } ;;
-          antigravity)
-            [ "$VISIBILITY" = private ] || { echo "::error::The antigravity call reviews only private repositories; this one's visibility is '$VISIBILITY'."; exit 1; }
-            [ "$RUNNER_OS" = macOS ] || { echo "::error::The antigravity call needs a macOS runner for agy's sign-in."; exit 1; } ;;
-          *)
-            echo "::error::call must be api or antigravity, not '$CALL'."; exit 1 ;;
-        esac
+        [ "$VISIBILITY" = private ] || { echo "::error::The action reviews only private repositories; this one's visibility is '$VISIBILITY'."; exit 1; }
+        [ "$RUNNER_OS" = macOS ] || { echo "::error::The action needs a macOS runner for agy's sign-in."; exit 1; }
 
     # fetch-depth: 2 fetches the merge commit and its two parents (base = HEAD^1, head = HEAD^2)
     # so fetch-diff.sh can fall back to local git diff when GitHub's 300-file diff or 3,000-file
@@ -134,7 +115,7 @@ runs:
           [ -d "$EXTRA_MATERIAL" ] || { echo "::error::extra-material '$EXTRA_MATERIAL' is not a directory."; exit 1; }
           extra=$(realpath "$EXTRA_MATERIAL")
           temp=$(realpath "$RUNNER_TEMP")
-          for own in "$(realpath "$GITHUB_WORKSPACE")" "$temp/claude-prompt" "$temp/gemini" "$temp/gemini-api" "$temp/gemini-home" "$temp/gemini-work"; do
+          for own in "$(realpath "$GITHUB_WORKSPACE")" "$temp/claude-prompt" "$temp/gemini" "$temp/gemini-home" "$temp/gemini-work"; do
             case "$extra/" in "$own/"*) overlap=1 ;; esac
             case "$own/" in "$extra/"*) overlap=1 ;; esac
           done
@@ -201,66 +182,6 @@ runs:
         esac
         printf '%s\n\n%s\n' "$shared" "$(cat "$GITHUB_ACTION_PATH/gemini-part.md")" > "$RUNNER_TEMP/gemini/system.md"
 
-    # Dependabot can't see this pin: bump the version and gemini-api.sha256 together, from the
-    # release's checksums.txt.
-    - name: Install gemini-api
-      id: install
-      if: ${{ inputs.call == 'api' && steps.pack.outputs.head-moved != 'true' }}
-      shell: bash
-      env:
-        GEMINI_API_VERSION: v0.5.0
-      run: |
-        case "$RUNNER_OS/$RUNNER_ARCH" in
-          Linux/X64) asset=gemini-api_Linux_x86_64.tar.gz ;;
-          Linux/ARM64) asset=gemini-api_Linux_arm64.tar.gz ;;
-          *) echo "::error::gemini-api has no release asset for $RUNNER_OS/$RUNNER_ARCH."; exit 1 ;;
-        esac
-        dir="$RUNNER_TEMP/gemini-api"
-        rm -rf "$dir"
-        mkdir "$dir"
-        curl -fsSL --retry 3 -o "$dir/$asset" "https://github.com/google-gemini/gemini-api-cli/releases/download/$GEMINI_API_VERSION/$asset"
-        (cd "$dir" && sha256sum -c --ignore-missing "$GITHUB_ACTION_PATH/gemini-api.sha256")
-        tar -xzf "$dir/$asset" -C "$dir" gemini-api
-
-    # env -i leaves the job's token, the OIDC request variables and whatever GITHUB_ENV set out of
-    # the model's process. --timeout ends a hung call in time for the next step to post that.
-    - name: Ask Gemini through the API
-      id: ask
-      if: ${{ inputs.call == 'api' && steps.pack.outputs.head-moved != 'true' }}
-      continue-on-error: true
-      shell: bash
-      env:
-        GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
-      run: |
-        dir="$RUNNER_TEMP/gemini"
-        home="$RUNNER_TEMP/gemini-home"
-        rm -rf "$home"
-        mkdir "$home"
-        status=0
-        env -i PATH=/usr/bin:/bin HOME="$home" GEMINI_API_KEY="$GEMINI_API_KEY" "$RUNNER_TEMP/gemini-api/gemini-api" \
-          --timeout 15m generate -m gemini-4-neon --stream=false --output-format json \
-          --system "$(cat "$dir/system.md")" --body "@$GITHUB_ACTION_PATH/request-body.json" --stdin \
-          < "$dir/material.md" > "$dir/response.json" || status=$?
-        echo "status=$status" >> "$GITHUB_OUTPUT"
-        # A failed call doesn't end the step here: its exit status goes to the failure notice
-        # through the step's output. Its error is on stderr, so it stays in the job log, which masks
-        # secrets, and is not posted. At exit 0, output that isn't JSON goes on as it is, so the
-        # notice can show it; after a failed call the notice gives the exit status instead.
-        node -e '
-          const raw = require("node:fs").readFileSync(0, "utf8");
-          let interaction;
-          try {
-            interaction = JSON.parse(raw);
-          } catch {
-            process.stdout.write(raw);
-            process.exit(0);
-          }
-          const blocks = (interaction.steps ?? []).filter((step) => step.type === "model_output").flatMap((step) => step.content ?? []);
-          const text = blocks.filter((block) => block.type === "text").map((block) => block.text).join("");
-          process.stdout.write(interaction.output_text || text);
-        ' < "$dir/response.json" > "$dir/response.txt"
-        exit "$status"
-
     # agy reads its settings and agents from $HOME, so the job gives it a fresh one with only the
     # review's: none of the user's settings, permission grants, rules or hooks apply. When the
     # runner holds a file-based sign-in (~/.gemini/antigravity-cli/antigravity-oauth-token, made
@@ -275,7 +196,7 @@ runs:
     # ~/.config/ai-review/claude-oauth-token instead of a sign-in.
     - name: Ask the models
       id: ask-agy
-      if: ${{ inputs.call == 'antigravity' && steps.pack.outputs.head-moved != 'true' }}
+      if: ${{ steps.pack.outputs.head-moved != 'true' }}
       continue-on-error: true
       shell: bash
       env:
@@ -295,9 +216,7 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         PACK_OUTCOME: ${{ steps.pack.outcome }}
         PROMPT_OUTCOME: ${{ steps.prompt.outcome }}
-        INSTALL_OUTCOME: ${{ steps.install.outcome }}
         AGY_OUTCOME: ${{ steps.ask-agy.outcome }}
-        GEMINI_EXIT_STATUS: ${{ steps.ask.outputs.status }}
         MODELS_LINE: ''
         EARLIER_FAILURE: ''
       run: |
@@ -309,8 +228,6 @@ runs:
           export EARLIER_FAILURE="The material could not be packed; the job log says why."
         elif [ "$PROMPT_OUTCOME" != success ]; then
           export EARLIER_FAILURE="The prompt could not be built; the job log says why."
-        elif [ "$INSTALL_OUTCOME" = failure ]; then
-          export EARLIER_FAILURE="The gemini-api tool could not be installed; the job log says why."
         elif [ -s "$RUNNER_TEMP/gemini/call-failure.txt" ]; then
           EARLIER_FAILURE=$(cat "$RUNNER_TEMP/gemini/call-failure.txt")
           export EARLIER_FAILURE

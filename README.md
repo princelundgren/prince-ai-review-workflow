@@ -51,7 +51,7 @@ that trusts the calling repository.
 
 ### Private repositories, through Claude Code and Antigravity CLI
 
-A private repository can run the review action itself with `call: antigravity`, on a self-hosted
+A private repository can run the review action itself, on a self-hosted
 macOS runner that has Claude Code (`claude`) and Antigravity CLI (`agy`), so the review is paid by
 the runner user's own subscriptions and reads no API key. `claude-*` models run through Claude Code
 and all others through `agy`.
@@ -96,8 +96,6 @@ jobs:
       pull-requests: write
     steps:
       - uses: princelundgren/prince-gemini-pr-review-workflow/.github/actions/review@v1
-        with:
-          call: antigravity
 ```
 
 Claude Code runs with an empty home directory, no tools beyond the one that returns the answer, no
@@ -107,7 +105,7 @@ it starts with another tool or an MCP server, its answer is thrown away and the 
 
 agy runs with a home directory of its own that holds only the review's settings, an agent whose
 one tool is `finish`, and either a copy of the runner's file-based OAuth token or a symlink to
-`Library/Keychains`. `finish` returns the answer in the schema the API call uses (`--json-schema`).
+`Library/Keychains`. `finish` returns the answer in the review's schema (`--json-schema`).
 agy still offers it `manage_task`, but any other tool step fails the run before anything is posted,
 as does a start without the review's settings and agent.
 

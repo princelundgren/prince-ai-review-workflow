@@ -20,7 +20,7 @@ create a `gemini-review` label and trigger on `types: [labeled]` instead, adding
 don't cancel an in-progress review (the workflow removes `gemini-review` after the run):
 
 ```yaml
-name: Gemini review
+name: AI review
 
 on:
   pull_request:
@@ -31,7 +31,7 @@ permissions: {}
 # An event from anyone but the maintainer gets a group of its own, so it can't cancel or hold back
 # a review: the called job skips it.
 concurrency:
-  group: gemini-review-${{ github.event.pull_request.number }}${{ github.event.sender.id != 4346800 && format('-{0}', github.run_id) || '' }}
+  group: ai-review-${{ github.event.pull_request.number }}${{ github.event.sender.id != 4346800 && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -40,7 +40,7 @@ jobs:
       contents: read
       pull-requests: write
       id-token: write
-    uses: princelundgren/prince-gemini-pr-review-workflow/.github/workflows/gemini-review.yml@v1
+    uses: princelundgren/prince-gemini-pr-review-workflow/.github/workflows/ai-review.yml@v1
     secrets:
       CI_SECRETS_AWS_ACCOUNT: ${{ secrets.CI_SECRETS_AWS_ACCOUNT }}
 ```
@@ -59,7 +59,7 @@ refused or out of quota, or Claude takes over 12 minutes, the action posts a not
 instead of a review.
 
 ```yaml
-name: Gemini review
+name: AI review
 
 on:
   pull_request:
@@ -68,7 +68,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: gemini-review-${{ github.event.pull_request.number }}
+  group: ai-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:

@@ -1,6 +1,6 @@
-# This repository's own Gemini review, from the reusable workflow beside it, so a pull request that
+# This repository's own AI review, from the reusable workflow beside it, so a pull request that
 # changes the review is reviewed by its own version.
-name: Gemini review
+name: AI review
 
 on:
   pull_request:
@@ -11,7 +11,7 @@ permissions: {}
 # An event from anyone but the maintainer gets a group of its own, so it can't cancel or hold back
 # a review: the called job skips it.
 concurrency:
-  group: gemini-review-${{ github.event.pull_request.number }}${{ github.event.sender.id != 4346800 && format('-{0}', github.run_id) || '' }}
+  group: ai-review-${{ github.event.pull_request.number }}${{ github.event.sender.id != 4346800 && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:

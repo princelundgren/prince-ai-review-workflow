@@ -20,6 +20,10 @@ const MERGE_LINE_WINDOW = 3;
  * @returns {string}
  */
 export function shortModelLabel(model) {
+  if (/gemini-4-neon/i.test(model)) return "Neon";
+  if (/gemini-4-carbon/i.test(model)) return "Carbon";
+  if (/gemini-4-hydrogen/i.test(model)) return "Hydrogen";
+  if (/gemini-4-helium/i.test(model)) return "Helium";
   if (/claude-opus/i.test(model)) return "Opus";
   if (/claude-sonnet/i.test(model)) return "Sonnet";
   return model;

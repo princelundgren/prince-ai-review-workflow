@@ -7,7 +7,26 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { readAnswer } from "./contract.mjs";
 
 // Leaves the callers time to post: public pull requests wait 15 minutes for the review, jobs run 20.
-const TIMEOUT_MS = 12 * 60 * 1000;
+const DEFAULT_TIMEOUT_MINUTES = 12;
+const MAX_TIMEOUT_MINUTES = 15;
+const TIMEOUT_MS = DEFAULT_TIMEOUT_MINUTES * 60 * 1000;
+
+/**
+ * Parses an optional timeout in minutes (1..15), defaulting to 12 when unset.
+ * @param {string | undefined} raw
+ * @returns {number}
+ */
+export function parseTimeoutMinutes(raw) {
+  if (raw === undefined || raw === "") return DEFAULT_TIMEOUT_MINUTES;
+  if (!/^[1-9]\d*$/.test(raw)) {
+    throw new Error(`CLAUDE_TIMEOUT_MINUTES must be an integer between 1 and ${MAX_TIMEOUT_MINUTES}`);
+  }
+  const minutes = Number(raw);
+  if (minutes > MAX_TIMEOUT_MINUTES) {
+    throw new Error(`CLAUDE_TIMEOUT_MINUTES must be an integer between 1 and ${MAX_TIMEOUT_MINUTES}`);
+  }
+  return minutes;
+}
 // The one tool Claude Code offers under --tools "" with --json-schema: it hands back the answer.
 const ANSWER_TOOL = "StructuredOutput";
 const SIGN_IN_ERRORS = new Set(["authentication_failed", "oauth_org_not_allowed", "account_on_hold", "billing_error"]);
@@ -140,6 +159,7 @@ function main() {
     work: required("CLAUDE_WORK"),
     systemFile: required("SYSTEM_FILE"),
     materialFile: required("MATERIAL_FILE"),
+    timeoutMs: parseTimeoutMinutes(process.env.CLAUDE_TIMEOUT_MINUTES) * 60 * 1000,
   });
   if (outcome.ok) writeFileSync(required("RESPONSE_FILE"), outcome.response);
   else {

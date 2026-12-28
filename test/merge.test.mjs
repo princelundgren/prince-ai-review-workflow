@@ -13,6 +13,10 @@ const baseAnswer = (overrides = {}) => ({
 });
 
 test("shortModelLabel maps known model IDs and falls back to the ID", () => {
+  assert.equal(shortModelLabel("gemini-4-neon-high"), "Neon");
+  assert.equal(shortModelLabel("gemini-4-carbon-high"), "Carbon");
+  assert.equal(shortModelLabel("gemini-4-hydrogen-high"), "Hydrogen");
+  assert.equal(shortModelLabel("gemini-4-helium-high"), "Helium");
   assert.equal(shortModelLabel("claude-opus-5-6-medium"), "Opus");
   assert.equal(shortModelLabel("claude-sonnet-5-6-high"), "Sonnet");
   assert.equal(shortModelLabel("custom-model-1"), "custom-model-1");

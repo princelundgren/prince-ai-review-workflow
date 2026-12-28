@@ -1,15 +1,22 @@
-# Reviews the pull request that started the job in one Claude Code call per model, with no tools, and
-# posts one COMMENT review whose body starts "## AI review of <head sha>". The calling job owns the
-# runner, the token's permissions, the timeout (over the calls' own 12 minutes) and the rest of the gate.
+# Reviews the pull request that started the job in one call per model — Claude Code for claude-*
+# models and Antigravity CLI (agy) for other models — with no tools, and posts one COMMENT review
+# whose body starts "## AI review of <head sha>". The calling job owns the runner, the token's
+# permissions, the timeout (over the calls' own 15-minute budget) and the rest of the gate.
 name: AI review
-description: Reviews a pull request in parallel across the configured Claude models and posts one combined comment review.
+description: Reviews a pull request in parallel across configured Claude and Antigravity models and posts one combined comment review.
 inputs:
   models:
     description: >-
-      Comma-separated claude-* model IDs, each with an optional effort level at its end, to run in
-      parallel and merge into one review.
+      Comma-separated model IDs to run in parallel and merge into one review. A claude-* model runs
+      through Claude Code (with an optional effort suffix); any other model runs through Antigravity
+      CLI (agy). Overridden by MODELS in ~/.config/ai-review/config when present.
     # External dispatchers read inputs.models.default directly; keep this key path and comma-separated format.
     default: claude-opus-5-6-medium
+  fallback-model:
+    description: >-
+      Optional model ID to run if no primary model produces a review. Overridden by FALLBACK_MODEL in
+      ~/.config/ai-review/config when present (an empty value disables fallback).
+    default: ''
   review-prompt:
     description: >-
       A review prompt in review-prompt.md's form (an HTML comment ending in a line that is exactly
@@ -180,7 +187,7 @@ runs:
         printf '%s\n\n%s\n' "$shared" "$(cat "$GITHUB_ACTION_PATH/gemini-part.md")" > "$RUNNER_TEMP/gemini/system.md"
 
     # claude.mjs gives Claude Code an empty home and working directory and only the token from
-    # ~/.config/ai-review/claude-oauth-token, so none of the user's settings or the job's variables apply.
+    # ~/.config/ai-review/claude-oauth-token; agy uses a fresh home and token file or login keychain.
     - name: Ask the models
       id: ask
       if: ${{ steps.pack.outputs.head-moved != 'true' }}
@@ -188,6 +195,7 @@ runs:
       shell: bash
       env:
         MODELS: ${{ inputs.models }}
+        FALLBACK_MODEL: ${{ inputs.fallback-model }}
         REVIEW_ACTION_DIR: ${{ github.action_path }}
       run: |
         bash "$GITHUB_ACTION_PATH/ask-agy.sh"

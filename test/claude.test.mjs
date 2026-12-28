@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 
-import { ask, claudeArgs, readStream } from "../.github/actions/review/claude.mjs";
+import { ask, claudeArgs, parseTimeoutMinutes, readStream } from "../.github/actions/review/claude.mjs";
 
 const init = { type: "system", subtype: "init", tools: ["StructuredOutput"], mcp_servers: [] };
 const answer = { summary: { critical: "None.", suggestions: "None.", nits: "None.", checked: "All." }, findings: [] };
@@ -134,6 +134,16 @@ test("ask reports why Claude Code stopped before it read all the material", asyn
   await writeFile(join(dir, "material.md"), "x".repeat(900_000));
   await standIn(`require("node:fs").writeSync(1, ${JSON.stringify(failed("rate_limit"))}); process.exit(1);`);
   assert.deepEqual(call(), { ok: false, reason: "Claude hit its usage limit." });
+});
+
+test("parseTimeoutMinutes defaults to 12 and enforces 1..15", () => {
+  assert.equal(parseTimeoutMinutes(undefined), 12);
+  assert.equal(parseTimeoutMinutes(""), 12);
+  assert.equal(parseTimeoutMinutes("6"), 6);
+  assert.equal(parseTimeoutMinutes("15"), 15);
+  assert.throws(() => parseTimeoutMinutes("0"));
+  assert.throws(() => parseTimeoutMinutes("16"));
+  assert.throws(() => parseTimeoutMinutes("abc"));
 });
 
 test("ask reports a missing token, a missing Claude Code and a call that hangs", async () => {

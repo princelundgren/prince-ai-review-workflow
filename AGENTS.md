@@ -9,8 +9,9 @@ nothing about the maintainer's own machines, accounts, private repositories or e
 - **The review lives in the `review` action**: public callers should use `ai-review.yml`,
   which calls `gemini-review.yml`, whose job dispatches the pull request to an external review
   runner. This repository's own review calls `gemini-review.yml` itself. Private repositories run
-  `.github/actions/review` directly. It runs `claude-opus-5-6-medium` through Claude Code unless
-  `models` names other `claude-*` models.
+  `.github/actions/review` directly. `claude-*` models run through Claude Code and other models
+  run through Antigravity CLI (`agy`). The default is `claude-opus-5-6-medium`, and runners can
+  override `MODELS` and `FALLBACK_MODEL` via `~/.config/ai-review/config`.
   The external runner uses the action's scripts, `gemini-part.md`, `inputs.models.default`,
   `CLAUDE_PROMPT_SHA` and `$RUNNER_TEMP/gemini` by name, so keep those names. Pull requests merge with a merge commit.
 - **Lint** with `actionlint`, and shellcheck the action's `run:` blocks and

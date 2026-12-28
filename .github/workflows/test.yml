@@ -177,8 +177,9 @@ jobs:
             fi
           done
 
-      # Runs the action's own "Ask the models" script with a stand-in for Claude Code that answers with
-      # the model it was given. What the process gets is claude.test.mjs's to check.
+      # Runs the action's own "Ask the models" script with stand-ins for Claude Code and agy that
+      # answer with the model they were given. What each process gets is claude.test.mjs's and
+      # agy.test.mjs's to check.
       - name: Check which models answer, and what a failure leaves for the post step
         run: |
           script="$RUNNER_TEMP/ask.sh"
@@ -204,11 +205,30 @@ jobs:
           STUB
           } > "$temp/bin/claude"
           chmod +x "$temp/bin/claude"
+          {
+            echo "#!$(command -v node)"
+            cat <<'STUB'
+          const model = process.argv[process.argv.indexOf("--model") + 1];
+          const answer = {
+            summary: { critical: "None.", suggestions: "None.", nits: "None.", checked: `Checked by ${model}.` },
+            findings: [{ severity: "🟡", path: "src/a.js", line: 10, side: "RIGHT", body: `Finding from ${model}.` }],
+          };
+          const events = [
+            { event: "init", init: { permission_mode: "strict", agent: "gemini-review" } },
+            { event: "result", result: { status: "SUCCESS", structured_output: answer } },
+          ];
+          process.stdout.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+          STUB
+          } > "$temp/bin/agy"
+          chmod +x "$temp/bin/agy"
+          mkdir -p "$temp/bin-no-agy"
+          cp "$temp/bin/claude" "$temp/bin-no-agy/claude"
 
-          # ask <models>: its exit status is the script's.
+          # ask <models> [fallback] [bin-dir]: its exit status is the script's.
           ask() {
-            rm -f "$temp/gemini/response.txt" "$temp/gemini/call-failure.txt" "$temp/gemini/models-line.txt"
-            MODELS="$1" PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
+            local bin_dir="${3:-$temp/bin}"
+            rm -f "$temp/gemini/response.txt" "$temp/gemini/call-failure.txt" "$temp/gemini/models-line.txt" "$temp/gemini/resolved-config.json"
+            MODELS="$1" FALLBACK_MODEL="${2:-}" PATH="$bin_dir:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
               bash -eo pipefail "$script"
           }
           # holds <file> <text>
@@ -216,31 +236,63 @@ jobs:
             grep -qF -- "$2" "$temp/gemini/$1" || { echo "::error::$1 doesn't hold '$2': $(cat "$temp/gemini/$1")"; exit 1; }
           }
 
-          ask claude-opus-5-6-medium
+          # Claude-only works even when agy is not on PATH.
+          ask claude-opus-5-6-medium "" "$temp/bin-no-agy"
           holds models-line.txt "*Models: (claude-opus-5-6-medium unavailable)*"
           holds call-failure.txt "claude-opus-5-6-medium: This runner has no Claude token."
           [ ! -e "$temp/gemini/response.txt" ] || { echo "::error::A review without a token left an answer."; exit 1; }
 
+          # Fallback to Gemini when Claude has no token.
+          mkdir -p "$user_home/Library/Keychains"
+          ask claude-opus-5-6-medium gemini-4-neon-high
+          holds models-line.txt "*Models: gemini-4-neon-high (claude-opus-5-6-medium unavailable)*"
+          holds response.txt "Checked by gemini-4-neon-high."
+
+          # Gemini-only via agy.
+          ask gemini-4-neon-high
+          holds models-line.txt "*Models: gemini-4-neon-high*"
+          holds response.txt "Checked by gemini-4-neon-high."
+
           echo "a-token" > "$user_home/.config/ai-review/claude-oauth-token"
-          ask claude-opus-5-6-medium
+          ask claude-opus-5-6-medium "" "$temp/bin-no-agy"
           holds models-line.txt "*Models: claude-opus-5-6-medium*"
           holds response.txt "Checked by claude-opus-5-6."
           [ ! -e "$temp/gemini/call-failure.txt" ] || { echo "::error::An answered review left a failure."; exit 1; }
           [ ! -e "$temp/gemini-home" ] || { echo "::error::$temp/gemini-home was not removed on exit."; exit 1; }
 
+          # Missing agy fails only the Antigravity model; a healthy Claude model still answers.
+          ask "claude-opus-5-6-medium, gemini-4-neon-high" "" "$temp/bin-no-agy"
+          holds models-line.txt "*Models: claude-opus-5-6-medium (gemini-4-neon-high unavailable)*"
+          holds response.txt "Checked by claude-opus-5-6."
+
           # The external runner names the action's folder in REVIEW_ACTION_DIR instead.
           rm "$temp/gemini/response.txt"
-          MODELS=claude-opus-5-6-medium PATH="$temp/bin:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" \
+          MODELS=claude-opus-5-6-medium PATH="$temp/bin-no-agy:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" \
             REVIEW_ACTION_DIR="$PWD/.github/actions/review" bash .github/actions/review/ask-agy.sh
           holds response.txt "Checked by claude-opus-5-6."
 
-          ask "claude-opus-5-6-medium, claude-sonnet-5-6-high"
-          holds models-line.txt "*Models: claude-opus-5-6-medium, claude-sonnet-5-6-high*"
+          # Parallel Claude + Gemini review merges findings with [Both].
+          ask "claude-opus-5-6-medium, gemini-4-neon-high"
+          holds models-line.txt "*Models: claude-opus-5-6-medium, gemini-4-neon-high*"
           holds response.txt "[Both]"
 
-          for models in gemini-4-neon-high "claude-opus-5-6-medium,gemini-4-neon-high"; do
-            if ask "$models"; then echo "::error::The models '$models' passed."; exit 1; fi
-            holds call-failure.txt "only claude-* models, not 'gemini-4-neon-high'"
-          done
+          # Runner config overrides MODELS and FALLBACK_MODEL, including disabling fallback with empty value.
+          rm "$user_home/.config/ai-review/claude-oauth-token"
+          printf 'MODELS=gemini-4-neon-high\nFALLBACK_MODEL=\n' > "$user_home/.config/ai-review/config"
+          ask claude-opus-5-6-medium claude-sonnet-5-6-medium
+          holds models-line.txt "*Models: gemini-4-neon-high*"
+          holds response.txt "Checked by gemini-4-neon-high."
+
+          printf 'MODELS=claude-opus-5-6-medium\nFALLBACK_MODEL=\n' > "$user_home/.config/ai-review/config"
+          ask claude-opus-5-6-medium gemini-4-neon-high
+          holds models-line.txt "*Models: (claude-opus-5-6-medium unavailable)*"
+          [ ! -e "$temp/gemini/response.txt" ] || { echo "::error::Empty FALLBACK_MODEL in config did not disable fallback."; exit 1; }
+
+          # Invalid runner config fails closed.
+          printf 'UNKNOWN=1\n' > "$user_home/.config/ai-review/config"
+          if ask claude-opus-5-6-medium; then echo "::error::Invalid runner config passed."; exit 1; fi
+          holds call-failure.txt "unsupported key"
+          rm "$user_home/.config/ai-review/config"
+
           if ask ""; then echo "::error::An empty model list passed."; exit 1; fi
           holds call-failure.txt "No models were configured"

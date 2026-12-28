@@ -4,8 +4,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A GitHub Actions workflow and composite action that reviews pull requests across
-the configured Claude models (by default `claude-opus-5-6-medium`; a comma-separated list runs in
-parallel and merges into one review) using the same review checklist as [`prince-claude-pr-review-workflow`](https://github.com/princelundgren/prince-claude-pr-review-workflow)
+the configured Claude and Antigravity models (by default `claude-opus-5-6-medium`; a comma-separated
+list runs in parallel and merges into one review) using the same review checklist as [`prince-claude-pr-review-workflow`](https://github.com/princelundgren/prince-claude-pr-review-workflow)
 and posts one combined comment review (`## AI review of <sha>`) listing the models used.
 
 ## How to call
@@ -48,15 +48,28 @@ jobs:
 It needs the `CI_SECRETS_AWS_ACCOUNT` secret and a reader role
 that trusts the calling repository.
 
-### Private repositories, through Claude Code
+### Private repositories, through Claude Code and Antigravity
 
 A private repository can run the review action itself on a self-hosted runner that has Claude Code
-(`claude`), so the review is paid by the runner user's own subscription and reads no API key.
+(`claude`) for `claude-*` models and/or Antigravity CLI (`agy`) for other models, so reviews are
+paid by the runner user's own subscriptions and read no API key.
 
-Put a token from `claude setup-token` in `~/.config/ai-review/claude-oauth-token`, mode `0600`. It
-draws on the same usage limits as the subscription's interactive sessions. When it is missing,
-refused or out of quota, or Claude takes over 12 minutes, the action posts a notice that says so
-instead of a review.
+Put a Claude token from `claude setup-token` in `~/.config/ai-review/claude-oauth-token`, mode
+`0600`. For Antigravity models, sign `agy` in via the macOS login Keychain or place its token file
+at `~/.gemini/antigravity-cli/antigravity-oauth-token` (mode `0600`). When `FALLBACK_MODEL` is set
+and no primary model answers, the action retries with that model inside the 15-minute budget.
+When no model answers, the action posts a notice that says why instead of a review.
+
+To toggle active models or fallback on a runner without changing calling workflows or tags, create
+`~/.config/ai-review/config` (plain `KEY=VALUE` lines, no shell evaluation):
+
+```ini
+MODELS=claude-opus-5-6-medium
+FALLBACK_MODEL=gemini-4-neon-high
+```
+
+`MODELS` overrides the `models` input and `FALLBACK_MODEL` overrides the `fallback-model` input
+(setting `FALLBACK_MODEL=` disables fallback). Invalid config syntax or unknown keys fail closed.
 
 ```yaml
 name: AI review

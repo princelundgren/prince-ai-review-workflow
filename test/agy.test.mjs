@@ -372,7 +372,7 @@ test("readStream refuses a successful result with only a free-text response", ()
 
 test("agentFile gives the agent only the finish tool and the prompt as its body", () => {
   const file = agentFile("## Role\n\nReview.");
-  assert.match(file, /^---\nname: gemini-review\n/);
+  assert.match(file, /^---\nname: ai-review\n/);
   assert.match(file, /\ntools: \[finish\]\n/);
   assert.ok(file.endsWith("---\n\n## Role\n\nReview."));
 });
@@ -400,7 +400,7 @@ test("prepare writes the settings, the agent, the message and answer-schema.json
   assert.equal(settings.agentMode, "");
   assert.equal(settings.allowNonWorkspaceAccess, false);
   assert.ok(settings.permissions.deny.includes("command(*)"));
-  assert.equal(await readFile(join(home, ".gemini/config/agents/gemini-review.md"), "utf8"), agentFile("## Role"));
+  assert.equal(await readFile(join(home, ".gemini/config/agents/ai-review.md"), "utf8"), agentFile("## Role"));
   assert.equal(await readFile(join(dir, "message.jsonl"), "utf8"), userMessage("=== diff ==="));
   const answerSchema = JSON.parse(await readFile(new URL("../.github/actions/review/answer-schema.json", import.meta.url), "utf8"));
   assert.deepEqual(JSON.parse(await readFile(schemaFile, "utf8")), answerSchema);

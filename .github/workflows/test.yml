@@ -57,7 +57,7 @@ jobs:
               [ -z "${STUB_NO_FILES:-}" ] || exit 1
               if [ -n "${STUB_MANY_FILES:-}" ]; then seq 3000 | sed 's/.*/"from-api"/'; else echo '"x"'; fi
               ;;
-            *"/reviews"*) ;;
+            *"/reviews"*) printf '%s' "${STUB_REVIEWS:-[]}" | jq -r "${!#}" ;;
             *"pulls/7 --jq .head.sha") echo "$STUB_HEAD" ;;
           esac
           STUB
@@ -98,7 +98,7 @@ jobs:
             echo "::error::Local git diff fallback failed: $(cat "$RUNNER_TEMP/pack-log")"
             exit 1
           fi
-          grep -q '^+changed$' "$RUNNER_TEMP/gemini/diff.txt" || { echo "::error::Fallback diff missed change: $(cat "$RUNNER_TEMP/gemini/diff.txt")"; exit 1; }
+          grep -q '^+changed$' "$RUNNER_TEMP/ai-review/diff.txt" || { echo "::error::Fallback diff missed change: $(cat "$RUNNER_TEMP/ai-review/diff.txt")"; exit 1; }
 
           # When /files API fails (or hits 3,000-file cap), fall back to local git diff --name-only.
           : > "$GITHUB_OUTPUT"
@@ -108,7 +108,7 @@ jobs:
             echo "::error::Local git changed-paths fallback failed: $(cat "$RUNNER_TEMP/pack-log")"
             exit 1
           fi
-          [ "$(cat "$RUNNER_TEMP/gemini/changed-paths.jsonl")" = '"x"' ] || { echo "::error::Fallback changed-paths gave: $(cat "$RUNNER_TEMP/gemini/changed-paths.jsonl")"; exit 1; }
+          [ "$(cat "$RUNNER_TEMP/ai-review/changed-paths.jsonl")" = '"x"' ] || { echo "::error::Fallback changed-paths gave: $(cat "$RUNNER_TEMP/ai-review/changed-paths.jsonl")"; exit 1; }
 
           : > "$GITHUB_OUTPUT"
           if ! PATH="$RUNNER_TEMP/stub-bin:$PATH" GH_TOKEN=x PR_NUMBER=7 PR_TITLE=t PR_BODY=b EVENT_HEAD_SHA=aaa \
@@ -117,7 +117,7 @@ jobs:
             echo "::error::3,000-file cap changed-paths fallback failed: $(cat "$RUNNER_TEMP/pack-log")"
             exit 1
           fi
-          [ "$(cat "$RUNNER_TEMP/gemini/changed-paths.jsonl")" = '"x"' ] || { echo "::error::3,000-file cap fallback gave: $(cat "$RUNNER_TEMP/gemini/changed-paths.jsonl")"; exit 1; }
+          [ "$(cat "$RUNNER_TEMP/ai-review/changed-paths.jsonl")" = '"x"' ] || { echo "::error::3,000-file cap fallback gave: $(cat "$RUNNER_TEMP/ai-review/changed-paths.jsonl")"; exit 1; }
 
           if ! run_pack bbb; then
             echo "::error::A moved head ended the step with an error: $(cat "$RUNNER_TEMP/pack-log")"
@@ -126,11 +126,16 @@ jobs:
           grep -q '::notice::' "$RUNNER_TEMP/pack-log" || { echo "::error::A moved head gave no notice."; exit 1; }
           [ "$(cat "$GITHUB_OUTPUT")" = head-moved=true ] || { echo "::error::A moved head wrote '$(cat "$GITHUB_OUTPUT")'."; exit 1; }
 
+          export STUB_REVIEWS='[{"user":{"login":"github-actions[bot]"},"body":"## AI review of aaa"},
+            {"user":{"login":"github-actions[bot]"},"body":"Another comment"},
+            {"user":{"login":"someone"},"body":"## AI review of bbb"}]'
           if ! run_pack aaa; then
             echo "::error::An unmoved head ended the step with an error: $(cat "$RUNNER_TEMP/pack-log")"
             exit 1
           fi
           [ "$(cat "$GITHUB_OUTPUT")" = head-moved=false ] || { echo "::error::An unmoved head wrote '$(cat "$GITHUB_OUTPUT")'."; exit 1; }
+          earlier=$(cat "$RUNNER_TEMP/ai-review/earlier-reviews.jsonl")
+          [ "$earlier" = '"## AI review of aaa"' ] || { echo "::error::Earlier reviews gave: $earlier"; exit 1; }
 
       # Runs the action's own "Post the review" script with a stand-in post.mjs that prints what the
       # script hands it, so the check fails if the outcome-to-sentence mapping or its order changes.
@@ -160,11 +165,11 @@ jobs:
           check_post success failure skipped "The prompt could not be built; the job log says why."
           check_post success success failure "The model call failed; the job log says why."
           check_post success success success ""
-          mkdir -p "$RUNNER_TEMP/gemini"
-          echo "Claude hit its usage limit." > "$RUNNER_TEMP/gemini/call-failure.txt"
+          mkdir -p "$RUNNER_TEMP/ai-review"
+          echo "Claude hit its usage limit." > "$RUNNER_TEMP/ai-review/call-failure.txt"
           check_post success success success "Claude hit its usage limit."
           check_post success success failure "Claude hit its usage limit."
-          rm "$RUNNER_TEMP/gemini/call-failure.txt"
+          rm "$RUNNER_TEMP/ai-review/call-failure.txt"
 
       - name: Check that the action reviews only private repositories
         run: |
@@ -186,9 +191,9 @@ jobs:
           yq '.runs.steps[] | select(.id == "ask") | .run' .github/actions/review/action.yml > "$script"
           temp=$(realpath "$(mktemp -d)")
           user_home="$temp/user"
-          mkdir -p "$temp/bin" "$temp/gemini" "$user_home/.config/ai-review"
-          echo "the system prompt" > "$temp/gemini/system.md"
-          echo "the material" > "$temp/gemini/material.md"
+          mkdir -p "$temp/bin" "$temp/ai-review" "$user_home/.config/ai-review"
+          echo "the system prompt" > "$temp/ai-review/system.md"
+          echo "the material" > "$temp/ai-review/material.md"
           {
             echo "#!$(command -v node)"
             cat <<'STUB'
@@ -213,8 +218,9 @@ jobs:
             summary: { critical: "None.", suggestions: "None.", nits: "None.", checked: `Checked by ${model}.` },
             findings: [{ severity: "🟡", path: "src/a.js", line: 10, side: "RIGHT", body: `Finding from ${model}.` }],
           };
+          const agent = process.argv[process.argv.indexOf("--agent") + 1];
           const events = [
-            { event: "init", init: { permission_mode: "strict", agent: "gemini-review" } },
+            { event: "init", init: { permission_mode: "strict", agent } },
             { event: "result", result: { status: "SUCCESS", structured_output: answer } },
           ];
           process.stdout.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""));
@@ -227,20 +233,20 @@ jobs:
           # ask <models> [fallback] [bin-dir]: its exit status is the script's.
           ask() {
             local bin_dir="${3:-$temp/bin}"
-            rm -f "$temp/gemini/response.txt" "$temp/gemini/call-failure.txt" "$temp/gemini/models-line.txt" "$temp/gemini/resolved-config.json"
+            rm -f "$temp/ai-review/response.txt" "$temp/ai-review/call-failure.txt" "$temp/ai-review/models-line.txt" "$temp/ai-review/resolved-config.json"
             MODELS="$1" FALLBACK_MODEL="${2:-}" PATH="$bin_dir:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" GITHUB_ACTION_PATH="$PWD/.github/actions/review" \
               bash -eo pipefail "$script"
           }
           # holds <file> <text>
           holds() {
-            grep -qF -- "$2" "$temp/gemini/$1" || { echo "::error::$1 doesn't hold '$2': $(cat "$temp/gemini/$1")"; exit 1; }
+            grep -qF -- "$2" "$temp/ai-review/$1" || { echo "::error::$1 doesn't hold '$2': $(cat "$temp/ai-review/$1")"; exit 1; }
           }
 
           # Claude-only works even when agy is not on PATH.
           ask claude-opus-5-6-medium "" "$temp/bin-no-agy"
           holds models-line.txt "*Models: (claude-opus-5-6-medium unavailable)*"
           holds call-failure.txt "claude-opus-5-6-medium: This runner has no Claude token."
-          [ ! -e "$temp/gemini/response.txt" ] || { echo "::error::A review without a token left an answer."; exit 1; }
+          [ ! -e "$temp/ai-review/response.txt" ] || { echo "::error::A review without a token left an answer."; exit 1; }
 
           # Fallback to Gemini when Claude has no token.
           mkdir -p "$user_home/Library/Keychains"
@@ -257,8 +263,8 @@ jobs:
           ask claude-opus-5-6-medium "" "$temp/bin-no-agy"
           holds models-line.txt "*Models: claude-opus-5-6-medium*"
           holds response.txt "Checked by claude-opus-5-6."
-          [ ! -e "$temp/gemini/call-failure.txt" ] || { echo "::error::An answered review left a failure."; exit 1; }
-          [ ! -e "$temp/gemini-home" ] || { echo "::error::$temp/gemini-home was not removed on exit."; exit 1; }
+          [ ! -e "$temp/ai-review/call-failure.txt" ] || { echo "::error::An answered review left a failure."; exit 1; }
+          [ ! -e "$temp/ai-review-home" ] || { echo "::error::$temp/ai-review-home was not removed on exit."; exit 1; }
 
           # Missing agy fails only the Antigravity model; a healthy Claude model still answers.
           ask "claude-opus-5-6-medium, gemini-4-neon-high" "" "$temp/bin-no-agy"
@@ -266,7 +272,7 @@ jobs:
           holds response.txt "Checked by claude-opus-5-6."
 
           # The external runner names the action's folder in REVIEW_ACTION_DIR instead.
-          rm "$temp/gemini/response.txt"
+          rm "$temp/ai-review/response.txt"
           MODELS=claude-opus-5-6-medium PATH="$temp/bin-no-agy:$PATH" HOME="$user_home" RUNNER_TEMP="$temp" \
             REVIEW_ACTION_DIR="$PWD/.github/actions/review" bash .github/actions/review/ask-agy.sh
           holds response.txt "Checked by claude-opus-5-6."
@@ -286,7 +292,7 @@ jobs:
           printf 'MODELS=claude-opus-5-6-medium\nFALLBACK_MODEL=\n' > "$user_home/.config/ai-review/config"
           ask claude-opus-5-6-medium gemini-4-neon-high
           holds models-line.txt "*Models: (claude-opus-5-6-medium unavailable)*"
-          [ ! -e "$temp/gemini/response.txt" ] || { echo "::error::Empty FALLBACK_MODEL in config did not disable fallback."; exit 1; }
+          [ ! -e "$temp/ai-review/response.txt" ] || { echo "::error::Empty FALLBACK_MODEL in config did not disable fallback."; exit 1; }
 
           # Invalid runner config fails closed.
           printf 'UNKNOWN=1\n' > "$user_home/.config/ai-review/config"

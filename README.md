@@ -1,6 +1,6 @@
-# prince-gemini-pr-review-workflow
+# prince-ai-review-workflow
 
-[![Lint workflows](https://github.com/princelundgren/prince-gemini-pr-review-workflow/actions/workflows/lint.yml/badge.svg)](https://github.com/princelundgren/prince-gemini-pr-review-workflow/actions/workflows/lint.yml)
+[![Lint workflows](https://github.com/princelundgren/prince-ai-review-workflow/actions/workflows/lint.yml/badge.svg)](https://github.com/princelundgren/prince-ai-review-workflow/actions/workflows/lint.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A GitHub Actions workflow and composite action that reviews pull requests across
@@ -12,12 +12,8 @@ and posts one combined comment review (`## AI review of <sha>`) listing the mode
 
 Call the workflow from a pull request workflow of your own, granting `id-token: write` and passing
 `CI_SECRETS_AWS_ACCOUNT`. It reviews each ready pull request push from the maintainer by reading
-`GEMINI_DISPATCH_TOKEN` and `GEMINI_DISPATCH_REPO` from Parameter Store (`/ci/gemini`) and sending
-a `repository_dispatch` (`public-gemini-review`) event to an external review runner. Callers that
-prefer opt-in reviews per pull request can
-create a `gemini-review` label and trigger on `types: [labeled]` instead, adding
-`github.event.label.name != 'gemini-review' ||` to the `concurrency.group` check so unrelated labels
-don't cancel an in-progress review (the workflow removes `gemini-review` after the run):
+`AI_REVIEW_DISPATCH_TOKEN` and `AI_REVIEW_DISPATCH_REPO` from Parameter Store (`/ci/ai-review`) and
+sending a `repository_dispatch` (`public-ai-review`) event to an external review runner:
 
 ```yaml
 name: AI review
@@ -38,9 +34,9 @@ jobs:
   review:
     permissions:
       contents: read
-      pull-requests: write
+      pull-requests: read
       id-token: write
-    uses: princelundgren/prince-gemini-pr-review-workflow/.github/workflows/ai-review.yml@v1
+    uses: princelundgren/prince-ai-review-workflow/.github/workflows/ai-review.yml@v1
     secrets:
       CI_SECRETS_AWS_ACCOUNT: ${{ secrets.CI_SECRETS_AWS_ACCOUNT }}
 ```
@@ -91,13 +87,13 @@ jobs:
       github.event.pull_request.draft == false
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.type == 'User'
-    runs-on: [self-hosted, gemini-review]
+    runs-on: [self-hosted, ai-review]
     timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: write
     steps:
-      - uses: princelundgren/prince-gemini-pr-review-workflow/.github/actions/review@v1
+      - uses: princelundgren/prince-ai-review-workflow/.github/actions/review@v1
 ```
 
 Claude Code runs with an empty home directory, no tools beyond the one that returns the answer, no

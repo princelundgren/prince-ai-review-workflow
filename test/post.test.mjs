@@ -231,7 +231,7 @@ test("neutralise breaks what GitHub fetches when it shows a review, and leaves l
   }
 });
 
-test("an image is broken in an inline comment and in the review's body", async () => {
+test("Markdown image syntax is broken in an inline comment and in the review's body", async () => {
   const { stub, calls } = stubFetch([200]);
   const text = "![x](https://a.example)";
   const answer = {
@@ -242,6 +242,9 @@ test("an image is broken in an inline comment and in the review's body", async (
   const { body, comments } = calls[0].payload;
   assert.doesNotMatch(body, /!\[/);
   assert.doesNotMatch(comments[0].body, /!\[/);
+  // The body carries the summary's text and the finding outside the diff, the comment the other.
+  assert.equal(body.split(`!${Z}[x]`).length - 1, 2);
+  assert.equal(comments[0].body.split(`!${Z}[x]`).length - 1, 1);
 });
 
 test("failureBody neutralises mentions and issue references in the reason and the raw text", () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs the configured models in parallel against $RUNNER_TEMP/gemini/{system,material}.md — claude-*
+# Runs the configured models in parallel against $RUNNER_TEMP/ai-review/{system,material}.md — claude-*
 # models through Claude Code and all others through Antigravity CLI (agy) — and merges their
 # structured answers via merge.mjs. External dispatchers run it by this name and path.
 # An optional runner config file (${AI_REVIEW_CONFIG:-$HOME/.config/ai-review/config}) overrides
@@ -12,9 +12,9 @@ set -euo pipefail
 action_dir="${REVIEW_ACTION_DIR:-${GITHUB_ACTION_PATH:?REVIEW_ACTION_DIR or GITHUB_ACTION_PATH is required}}"
 runner_temp="${RUNNER_TEMP:?RUNNER_TEMP is required}"
 home_dir="${HOME:?HOME is required}"
-dir="$runner_temp/gemini"
-home_base="$runner_temp/gemini-home"
-work_base="$runner_temp/gemini-work"
+dir="$runner_temp/ai-review"
+home_base="$runner_temp/ai-review-home"
+work_base="$runner_temp/ai-review-work"
 token_file="$home_dir/.gemini/antigravity-cli/antigravity-oauth-token"
 claude_token_file="$home_dir/.config/ai-review/claude-oauth-token"
 total_minutes=15
@@ -111,7 +111,7 @@ ask_model() (
     attempt=$((attempt + 1))
     status=0
     (cd "$m_work" && env -i "${agy_env[@]}" "$agy" \
-      --agent gemini-review --model "$model" --print-timeout "${minutes}m" --disable-slash-commands \
+      --agent ai-review --model "$model" --print-timeout "${minutes}m" --disable-slash-commands \
       --input-format stream-json --output-format stream-json --json-schema "$m_dir/answer-schema.json" \
       < "$m_dir/message.jsonl" > "$m_dir/stream.jsonl" 2> "$m_dir/stderr.log") || status=$?
     if [ -s "$m_dir/stderr.log" ]; then

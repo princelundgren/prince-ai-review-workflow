@@ -119,7 +119,7 @@ runs:
           [ -d "$EXTRA_MATERIAL" ] || { echo "::error::extra-material '$EXTRA_MATERIAL' is not a directory."; exit 1; }
           extra=$(realpath "$EXTRA_MATERIAL")
           temp=$(realpath "$RUNNER_TEMP")
-          for own in "$(realpath "$GITHUB_WORKSPACE")" "$temp/claude-prompt" "$temp/gemini" "$temp/gemini-home" "$temp/gemini-work"; do
+          for own in "$(realpath "$GITHUB_WORKSPACE")" "$temp/claude-prompt" "$temp/ai-review" "$temp/ai-review-home" "$temp/ai-review-work"; do
             case "$extra/" in "$own/"*) overlap=1 ;; esac
             case "$own/" in "$extra/"*) overlap=1 ;; esac
           done
@@ -128,21 +128,20 @@ runs:
             exit 1
           fi
         fi
-        export DIR="$RUNNER_TEMP/gemini"
+        export DIR="$RUNNER_TEMP/ai-review"
         rm -rf "$DIR"
         mkdir "$DIR"
         gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits" --paginate \
           --jq '.[] | "\(.sha[0:8]) \(.commit.message)\n"' > "$DIR/commits.txt"
         bash "$GITHUB_ACTION_PATH/fetch-diff.sh"
         gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" --paginate \
-          --jq '.[] | select(.user.login == "github-actions[bot]" and ((.body // "" | startswith("## AI review")) or (.body // "" | startswith("## Gemini review")))) | .body | @json' \
+          --jq '.[] | select(.user.login == "github-actions[bot]" and (.body // "" | startswith("## AI review"))) | .body | @json' \
           > "$DIR/earlier-reviews.jsonl"
-        # The checkout and the review's label are the event's commit, but the fetches above are
-        # live: after a push, this run stops without an error and the newer head gets a review of
-        # its own, from its push's run or, where the caller runs on a label, the label added again.
+        # The checkout is the event's commit, but the fetches above are live: after a push, this
+        # run stops without an error and the newer head gets a review from its push's run.
         current_head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)
         if [ "$current_head" != "$EVENT_HEAD_SHA" ]; then
-          echo "::notice::The pull request's head moved from $EVENT_HEAD_SHA to $current_head during this run, so this run posts nothing: the newer head is reviewed by its push's run, or by labelling the pull request again where the caller runs on a label."
+          echo "::notice::The pull request's head moved from $EVENT_HEAD_SHA to $current_head during this run, so this run posts nothing: the newer head is reviewed by its push's run."
           echo "head-moved=true" >> "$GITHUB_OUTPUT"
           exit 0
         fi
@@ -184,7 +183,7 @@ runs:
           "## Role"*) ;;
           *) echo "::error::$prompt_file has no '-->' line followed by a blank line and '## Role'."; exit 1 ;;
         esac
-        printf '%s\n\n%s\n' "$shared" "$(cat "$GITHUB_ACTION_PATH/gemini-part.md")" > "$RUNNER_TEMP/gemini/system.md"
+        printf '%s\n\n%s\n' "$shared" "$(cat "$GITHUB_ACTION_PATH/ai-review-part.md")" > "$RUNNER_TEMP/ai-review/system.md"
 
     # claude.mjs gives Claude Code an empty home and working directory and only the token from
     # ~/.config/ai-review/claude-oauth-token; agy uses a fresh home and token file or login keychain.
@@ -200,7 +199,7 @@ runs:
       run: |
         bash "$GITHUB_ACTION_PATH/ask-agy.sh"
 
-    # Not after a cancel: the run that replaced it reviews in its place, or a new label does.
+    # Not after a cancel: the run that replaced it reviews in its place.
     - name: Post the review
       if: ${{ !cancelled() && steps.pack.outcome != 'skipped' && steps.pack.outputs.head-moved != 'true' }}
       shell: bash
@@ -215,21 +214,21 @@ runs:
         MODELS_LINE: ''
         EARLIER_FAILURE: ''
       run: |
-        if [ -s "$RUNNER_TEMP/gemini/models-line.txt" ]; then
-          MODELS_LINE=$(cat "$RUNNER_TEMP/gemini/models-line.txt")
+        if [ -s "$RUNNER_TEMP/ai-review/models-line.txt" ]; then
+          MODELS_LINE=$(cat "$RUNNER_TEMP/ai-review/models-line.txt")
           export MODELS_LINE
         fi
         if [ "$PACK_OUTCOME" != success ]; then
           export EARLIER_FAILURE="The material could not be packed; the job log says why."
         elif [ "$PROMPT_OUTCOME" != success ]; then
           export EARLIER_FAILURE="The prompt could not be built; the job log says why."
-        elif [ -s "$RUNNER_TEMP/gemini/call-failure.txt" ]; then
-          EARLIER_FAILURE=$(cat "$RUNNER_TEMP/gemini/call-failure.txt")
+        elif [ -s "$RUNNER_TEMP/ai-review/call-failure.txt" ]; then
+          EARLIER_FAILURE=$(cat "$RUNNER_TEMP/ai-review/call-failure.txt")
           export EARLIER_FAILURE
         elif [ "$ASK_OUTCOME" = failure ]; then
           export EARLIER_FAILURE="The model call failed; the job log says why."
         fi
-        RESPONSE_FILE="$RUNNER_TEMP/gemini/response.txt" \
-          DIFF_FILE="$RUNNER_TEMP/gemini/diff.txt" \
-          PACK_REPORT="$RUNNER_TEMP/gemini/pack-report.json" \
+        RESPONSE_FILE="$RUNNER_TEMP/ai-review/response.txt" \
+          DIFF_FILE="$RUNNER_TEMP/ai-review/diff.txt" \
+          PACK_REPORT="$RUNNER_TEMP/ai-review/pack-report.json" \
           node "$GITHUB_ACTION_PATH/post.mjs"

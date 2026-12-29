@@ -18,8 +18,8 @@ jobs:
   review:
     permissions:
       contents: read
-      pull-requests: write
+      pull-requests: read
       id-token: write
-    uses: ./.github/workflows/gemini-review.yml
+    uses: ./.github/workflows/ai-review.yml
     secrets:
       CI_SECRETS_AWS_ACCOUNT: ${{ secrets.CI_SECRETS_AWS_ACCOUNT }}

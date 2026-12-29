@@ -4,7 +4,7 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const AGENT = "gemini-review";
+export const AGENT = "ai-review";
 // strict, not agy's default request-review, so init showing it proves the review's settings were read.
 const LOCKED_PERMISSION_MODE = "strict";
 const KNOWN_EVENTS = new Set(["init", "step_update", "result"]);
